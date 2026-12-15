@@ -36,6 +36,11 @@ jobs:
           rm -rf target/debug/build/sherpa-rs-sys-* target/debug/.fingerprint/sherpa-rs-sys-*
           mkdir -p target/debug/deps
       - name: Tests
+        # Rust 1.100's Cargo puts test binaries under target/debug/build/,
+        # so their $ORIGIN rpath no longer reaches the shared libraries that
+        # sherpa-rs-sys copies into target/debug/deps.
+        env:
+          LD_LIBRARY_PATH: ${{ github.workspace }}/target/debug/deps
         run: cargo test --workspace
 
   check-windows:
