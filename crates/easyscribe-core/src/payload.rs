@@ -27,12 +27,14 @@ pub const RUNTIME_MARKER: &str = ".complete";
 /// reused from an earlier runtime on this computer.
 pub const FLAG_UPDATE: u16 = 1;
 
-/// Runtime paths the small update leaves out. Only downloaded files belong
-/// here: their bytes stay the same between releases. Files built in CI (the
-/// app, whisper-cli and its DLLs) can change on every build, so they always
-/// ship.
+/// Runtime paths the small update leaves out. Only large downloaded files
+/// belong here: their bytes stay the same between releases (CI pins each one
+/// by SHA-256). Files built in CI (the app, whisper-cli and its DLLs) can
+/// change on every build, so they always ship. The small models (VAD and
+/// diarization, about 33 MB) ship too, so an upstream change to one of them
+/// cannot stop the update from installing.
 pub const UPDATE_KEEP: &[&str] = &[
-    "models/",
+    "models/whisper/",
     "ffmpeg/",
     "whispercpp/ggml-large-v3-turbo-q5_0.bin",
 ];
@@ -1570,7 +1572,9 @@ mod tests {
         let archive = &bytes[start..start + footer.payload_size as usize];
         let mut zip = zip::ZipArchive::new(std::io::Cursor::new(archive)).unwrap();
         assert!(zip.by_name("whispercpp/whisper-cli.exe").is_ok());
-        assert!(zip.by_name("models/silero_vad.onnx").is_err());
+        assert!(zip.by_name("models/silero_vad.onnx").is_ok());
+        assert!(zip.by_name("models/diarization/embedding.onnx").is_ok());
+        assert!(zip.by_name("models/whisper/turbo-encoder.int8.onnx").is_err());
         assert!(zip.by_name("ffmpeg/ffmpeg.exe").is_err());
         assert!(
             zip.by_name("whispercpp/ggml-large-v3-turbo-q5_0.bin")
@@ -1608,7 +1612,7 @@ mod tests {
         let (_, old_runtime) =
             pack_and_unpack(dir.path(), &runtime_root, &old, "4.0.3", false).unwrap();
         // Same size, different bytes: only the hash check can catch it.
-        let model = old_runtime.join("models/silero_vad.onnx");
+        let model = old_runtime.join("models/whisper/turbo-tokens.txt");
         let mut bytes = std::fs::read(&model).unwrap();
         bytes[0] ^= 1;
         std::fs::write(&model, bytes).unwrap();

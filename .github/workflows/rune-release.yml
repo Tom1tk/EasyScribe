@@ -252,14 +252,6 @@ jobs:
           Copy-Item "$bin\ffprobe.exe" tools\ffmpeg\ffprobe.exe
           Remove-Item ffmpeg_tmp, ffmpeg.zip -Recurse -Force
 
-      # Models. These are the same hashes/URLs the v3.2.3 Python release used.
-      - name: Save the ffmpeg cache
-        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: tools\ffmpeg
-          key: ffmpeg-win64-gyan-7.1.1-essentials-v1
-
       - name: Cache Whisper ONNX model
         id: whisper-cache
         uses: actions/cache/restore@v4
@@ -280,13 +272,6 @@ jobs:
           Copy-Item "sherpa-onnx-whisper-turbo\turbo-tokens.txt" models\whisper\
           Remove-Item sherpa-onnx-whisper-turbo, whisper.tar.bz2 -Recurse -Force
 
-      - name: Save the whisper cache
-        if: steps.whisper-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: models\whisper
-          key: sherpa-onnx-whisper-turbo-v1
-
       - name: Cache Silero VAD model
         id: vad-cache
         uses: actions/cache/restore@v4
@@ -301,13 +286,6 @@ jobs:
           $ProgressPreference = 'SilentlyContinue'
           New-Item -ItemType Directory -Force models | Out-Null
           Invoke-WebRequest -Uri "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx" -OutFile models\silero_vad.onnx
-
-      - name: Save the vad cache
-        if: steps.vad-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: models\silero_vad.onnx
-          key: sherpa-onnx-silero-vad-v1
 
       - name: Cache diarization models
         id: diarization-cache
@@ -329,13 +307,6 @@ jobs:
           # "recongition" is upstream's release tag; do not correct it.
           Invoke-WebRequest -Uri "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_resnet34_LM.onnx" -OutFile models\diarization\embedding.onnx
 
-      - name: Save the diarization cache
-        if: steps.diarization-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: models\diarization
-          key: sherpa-onnx-diarization-v1
-
       - name: Cache whisper.cpp GGUF model
         id: ggml-cache
         uses: actions/cache/restore@v4
@@ -354,15 +325,64 @@ jobs:
           New-Item -ItemType Directory -Force whispercpp | Out-Null
           Invoke-WebRequest -Uri "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin" -OutFile whispercpp\ggml-large-v3-turbo-q5_0.bin
 
-      - name: Verify the whisper.cpp GGUF model
+      # Every downloaded file is pinned by SHA-256, whether it came from the
+      # cache or a fresh download. Upstream can replace a file at the same URL
+      # (sherpa-onnx did with the speaker embedding model); this step fails the
+      # build instead of silently shipping different bytes. The caches are saved
+      # only after this check, so a bad download is never cached.
+      - name: Verify the downloaded files
         shell: pwsh
         run: |
-          $model = "whispercpp\ggml-large-v3-turbo-q5_0.bin"
-          if (-not (Test-Path $model)) { throw "The GGUF model was not downloaded" }
-          $expected = "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"
-          $actual = (Get-FileHash $model -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actual -ne $expected) { throw "GGUF checksum mismatch: $actual" }
-          Write-Host "GGUF sha256 verified: $actual"
+          $pinned = [ordered]@{
+            "tools\ffmpeg\ffmpeg.exe"                    = "b90225987bdd042cca09a1efb5e34e9848f2d1dbf5fbcd388753a44145522997"
+            "tools\ffmpeg\ffprobe.exe"                   = "05e8fa639450f8191635192871ae37a3ec3e4638fa12f3b7d49c6522ba16a8ed"
+            "models\whisper\turbo-encoder.int8.onnx"     = "b02dcdf54f348741e93fe732b67d933c8dcb6735655f710640143081db38878b"
+            "models\whisper\turbo-decoder.int8.onnx"     = "20accd02388482eb3a46bd615631adfdc85e1eb2c7db9ea3f02a40ffe6b81547"
+            "models\whisper\turbo-tokens.txt"            = "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126"
+            "models\silero_vad.onnx"                     = "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"
+            "models\diarization\segmentation.onnx"       = "220ad67ca923bef2fa91f2390c786097bf305bceb5e261d4af67b38e938e1079"
+            "models\diarization\embedding.onnx"          = "ce2c5db3fb2c438f1d58de35577c951bc27ea0d41ef74968de4a480a1a59e39b"
+            "whispercpp\ggml-large-v3-turbo-q5_0.bin"    = "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"
+          }
+          $bad = @()
+          foreach ($file in $pinned.Keys) {
+            if (-not (Test-Path $file)) { $bad += "$file is missing"; continue }
+            $actual = (Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $pinned[$file]) { $bad += "$file changed: $actual" }
+            else { Write-Host "verified $file" }
+          }
+          if ($bad) {
+            $bad | ForEach-Object { Write-Host "::error::$_" }
+            throw "Downloaded files do not match their pinned SHA-256. If upstream changed a file on purpose, update the pin and the cache key, and tell users of the small update to use the full exe."
+          }
+
+      - name: Save the ffmpeg cache
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: tools\ffmpeg
+          key: ffmpeg-win64-gyan-7.1.1-essentials-v1
+
+      - name: Save the whisper cache
+        if: steps.whisper-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: models\whisper
+          key: sherpa-onnx-whisper-turbo-v1
+
+      - name: Save the vad cache
+        if: steps.vad-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: models\silero_vad.onnx
+          key: sherpa-onnx-silero-vad-v1
+
+      - name: Save the diarization cache
+        if: steps.diarization-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: models\diarization
+          key: sherpa-onnx-diarization-v1
 
       - name: Save the whisper.cpp GGUF cache
         if: steps.ggml-cache.outputs.cache-hit != 'true'
