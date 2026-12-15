@@ -87,12 +87,27 @@ jobs:
         with:
           arch: x64
 
-      - uses: Swatinem/rust-cache@v2
+      # Caches are restored here and saved by explicit steps as soon as they
+      # are filled. actions/cache and Swatinem save only when the whole job
+      # succeeds, so a cancelled or failed release used to throw away the
+      # whisper-cli build, the models and the Rust build every time.
+      - name: Read the Rust version
+        id: rust
+        shell: bash
+        run: echo "version=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the Rust build
+        id: rust-cache
+        uses: actions/cache/restore@v4
         with:
-          # Bump when the cached target layout changes. Keep the target until
-          # the job ends so this saves compiled dependencies, not just the
-          # Cargo registry.
-          key: rune-windows-release-4
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          # Bump the suffix when GGML_* or CMAKE_* flags change.
+          key: rune-release-rust-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock') }}-v1
+          restore-keys: rune-release-rust-${{ steps.rust.outputs.version }}-
 
       # sherpa-rs-sys 0.6.8 vendors sherpa-onnx 1.12.9 and builds it from
       # source when SHERPA_LIB_PATH is not set. Its source build sets
@@ -105,7 +120,7 @@ jobs:
       # rebuilds do not download 150 MB each time.
       - name: Cache ffmpeg
         id: ffmpeg-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: tools\ffmpeg
           key: ffmpeg-win64-gyan-7.1.1-essentials-v1
@@ -124,9 +139,16 @@ jobs:
           Remove-Item ffmpeg_tmp, ffmpeg.zip -Recurse -Force
 
       # Models. These are the same hashes/URLs the v3.2.3 Python release used.
+      - name: Save the ffmpeg cache
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: tools\ffmpeg
+          key: ffmpeg-win64-gyan-7.1.1-essentials-v1
+
       - name: Cache Whisper ONNX model
         id: whisper-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: models\whisper
           key: sherpa-onnx-whisper-turbo-v1
@@ -144,9 +166,16 @@ jobs:
           Copy-Item "sherpa-onnx-whisper-turbo\turbo-tokens.txt" models\whisper\
           Remove-Item sherpa-onnx-whisper-turbo, whisper.tar.bz2 -Recurse -Force
 
+      - name: Save the whisper cache
+        if: steps.whisper-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: models\whisper
+          key: sherpa-onnx-whisper-turbo-v1
+
       - name: Cache Silero VAD model
         id: vad-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: models\silero_vad.onnx
           key: sherpa-onnx-silero-vad-v1
@@ -159,9 +188,16 @@ jobs:
           New-Item -ItemType Directory -Force models | Out-Null
           Invoke-WebRequest -Uri "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx" -OutFile models\silero_vad.onnx
 
+      - name: Save the vad cache
+        if: steps.vad-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: models\silero_vad.onnx
+          key: sherpa-onnx-silero-vad-v1
+
       - name: Cache diarization models
         id: diarization-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: models\diarization
           key: sherpa-onnx-diarization-v1
@@ -179,9 +215,16 @@ jobs:
           # "recongition" is upstream's release tag; do not correct it.
           Invoke-WebRequest -Uri "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_resnet34_LM.onnx" -OutFile models\diarization\embedding.onnx
 
+      - name: Save the diarization cache
+        if: steps.diarization-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: models\diarization
+          key: sherpa-onnx-diarization-v1
+
       - name: Cache whisper.cpp GGUF model
         id: ggml-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: whispercpp\ggml-large-v3-turbo-q5_0.bin
           # Rune-specific key: the Python release caches the same file under
@@ -220,7 +263,7 @@ jobs:
       # build is cached with the same key the Python release uses.
       - name: Cache whisper.cpp Vulkan build
         id: whispercpp-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: whisper.cpp\build\bin\Release
           key: whispercpp-vulkan-v1.8.6-vksdk1.4.313.2-v2
@@ -296,31 +339,12 @@ jobs:
           & $bin --help | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "whisper-cli.exe failed to run" }
 
-      # Control measurement for finding 1: the same model and speech clip,
-      # same 4 threads and beam size, on the same runner, with the independent
-      # whisper-cli binary and no GPU. If this is also slow, the runner is the
-      # limit; if it is fast, the in-process engine is the problem.
-      - name: Measure the whisper-cli CPU control
-        shell: pwsh
-        run: |
-          $bin = "whisper.cpp\build\bin\Release\whisper-cli.exe"
-          $wav = (Resolve-Path "assets\selftest_speech.wav").Path
-          $model = (Resolve-Path "whispercpp\ggml-large-v3-turbo-q5_0.bin").Path
-          $out = Join-Path $PWD "control-whisper"
-          $watch = [System.Diagnostics.Stopwatch]::StartNew()
-          & $bin -m $model -f $wav -bs 5 -t 4 -ng -pp --output-json --output-file $out 2> control.err
-          $code = $LASTEXITCODE
-          $watch.Stop()
-          if ($code -ne 0) {
-            Get-Content control.err -Tail 20
-            throw "The whisper-cli control decode failed (exit $code)"
-          }
-          $seconds = $watch.Elapsed.TotalSeconds
-          Write-Host ("Control whisper-cli CPU decode: {0:N1}s for {1:N1}s of speech" -f $seconds, 23.3)
-          Get-Content control.err -Tail 6 | ForEach-Object { Write-Host $_ }
-          $budget = [Math]::Min(180.0, [Math]::Max(60.0, [Math]::Round($seconds * 2.0, 0)))
-          Write-Host ("Selftest speech budget: {0:N0}s (2x the control, minimum 60s)" -f $budget)
-          Add-Content $env:GITHUB_ENV "EASYSCRIBE_SELFTEST_BUDGET_SEC=$budget"
+      - name: Save the whispercpp cache
+        if: steps.whispercpp-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: whisper.cpp\build\bin\Release
+          key: whispercpp-vulkan-v1.8.6-vksdk1.4.313.2-v2
 
       # sherpa-onnx 1.12.9's cmake/show-info.cmake calls wmic, which Windows 11
       # runners no longer ship. The empty output makes string(REPLACE) receive
@@ -366,7 +390,7 @@ jobs:
           # Reuse the cached whisper.cpp/sherpa-onnx CMake outputs. The
           # assertions below still verify the CMake configuration, so a stale
           # or wrong cache fails the build instead of shipping. Bump the
-          # Swatinem cache key when changing GGML_* or CMAKE_* flags.
+          # Rust cache key suffix when changing GGML_* or CMAKE_* flags.
           cargo build --release -p easyscribe -p easyscribe-pack --no-default-features --features easyscribe/release-static
           if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
           $cache = Get-ChildItem target\release\build -Recurse -Filter CMakeCache.txt -ErrorAction SilentlyContinue |
@@ -417,7 +441,7 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target\release\easyscribe.exe dist\easyscribe-raw.exe
           Copy-Item target\release\easyscribe-pack.exe dist\easyscribe-pack.exe
-          # Keep target\ so Swatinem/rust-cache can save the compiled
+          # Keep target\ so the Rust cache step can save the compiled
           # dependencies. The workspace drive has ample free space, and the
           # payload assembly does not need it removed.
           Get-PSDrive -PSProvider FileSystem | Select-Object Name,Used,Free | Format-Table
@@ -636,6 +660,43 @@ jobs:
           prerelease: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Save the Rust build
+        if: steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: rune-release-rust-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock') }}-v1
+
+      # Control measurement for finding 1: the same model and speech clip,
+      # same 4 threads and beam size, on the same runner, with the independent
+      # whisper-cli binary and no GPU. If this is also slow, the runner is the
+      # limit; if it is fast, the in-process engine is the problem.
+      - name: Measure the whisper-cli CPU control
+        shell: pwsh
+        run: |
+          $bin = "whisper.cpp\build\bin\Release\whisper-cli.exe"
+          $wav = (Resolve-Path "assets\selftest_speech.wav").Path
+          $model = (Resolve-Path "payload\whispercpp\ggml-large-v3-turbo-q5_0.bin").Path
+          $out = Join-Path $PWD "control-whisper"
+          $watch = [System.Diagnostics.Stopwatch]::StartNew()
+          & $bin -m $model -f $wav -bs 5 -t 4 -ng -pp --output-json --output-file $out 2> control.err
+          $code = $LASTEXITCODE
+          $watch.Stop()
+          if ($code -ne 0) {
+            Get-Content control.err -Tail 20
+            throw "The whisper-cli control decode failed (exit $code)"
+          }
+          $seconds = $watch.Elapsed.TotalSeconds
+          Write-Host ("Control whisper-cli CPU decode: {0:N1}s for {1:N1}s of speech" -f $seconds, 23.3)
+          Get-Content control.err -Tail 6 | ForEach-Object { Write-Host $_ }
+          $budget = [Math]::Min(180.0, [Math]::Max(60.0, [Math]::Round($seconds * 2.0, 0)))
+          Write-Host ("Selftest speech budget: {0:N0}s (2x the control, minimum 60s)" -f $budget)
+          Add-Content $env:GITHUB_ENV "EASYSCRIBE_SELFTEST_BUDGET_SEC=$budget"
 
       - name: Append the payload to the executable
         shell: pwsh
