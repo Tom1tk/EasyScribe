@@ -1,7 +1,10 @@
 name: Rune Windows Release
 
 # Builds the single-file Rust/Rune EasyScribe.exe and creates it as a draft
-# pre-release. Manual dispatch only. After the checks, publish the draft with
+# pre-release. The small update exe is packed first and creates the release,
+# so it is there within minutes; the full exe is attached once it has passed
+# its checks and the selftest (which also runs the update on top of it).
+# Manual dispatch only. After the checks, publish the draft with
 # `gh release edit --draft=false`; `prerelease: true` keeps it out of `Latest`
 # until it is explicitly promoted.
 on:
@@ -510,6 +513,130 @@ jobs:
           }
           Get-PSDrive -PSProvider FileSystem | Select-Object Name,Used,Free | Format-Table
 
+      - name: Pack the small update exe
+        shell: pwsh
+        run: |
+          $out = "dist\EasyScribe-update-$env:TAG.exe"
+          & "dist\easyscribe-pack.exe" `
+            --binary "dist\easyscribe-raw.exe" `
+            --payload payload `
+            --out $out `
+            --version "$env:APP_VERSION" `
+            --build-id $env:TAG `
+            --update
+          if ($LASTEXITCODE -ne 0) { throw "easyscribe-pack --update failed" }
+          $size = (Get-Item $out).Length / 1MB
+          # The update leaves out the models and ffmpeg; if it is large, a
+          # downloaded file slipped out of the keep list.
+          if ($size -gt 400) { throw "The update exe is unexpectedly large: $size MB" }
+          Write-Host ("Update exe: {0} ({1:N1} MB)" -f $out, $size)
+          $hash = (Get-FileHash $out -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  EasyScribe-update-$env:TAG.exe" | Set-Content -Encoding ascii "$out.sha256"
+          Get-Content "$out.sha256"
+
+      - name: Create the pre-release with the update exe
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag }}
+          name: "EasyScribe ${{ inputs.tag }} — Rust/Rune preview"
+          body: |
+            ## EasyScribe ${{ inputs.tag }} — Rust/Rune preview
+
+            A feature-parity rebuild of EasyScribe 3.2.3 in Rust with the Rune UI.
+            This is a **pre-release for testing**, not the stable Python release.
+
+            ### What's new in v4.0.3
+            - **A small update exe.** If EasyScribe 4 is already on your PC,
+              `EasyScribe-update-${{ inputs.tag }}.exe` updates it without
+              downloading the speech models again (see "Which file?" below).
+            - **Settings** replaces the Privacy button. It holds the privacy
+              information and a switch for the **offline agent server**, which
+              lets AI agents on this PC transcribe files with the same options
+              and logs as the app (MCP over local stdio; nothing goes online).
+            - **Startup and selftest diagnostics are reliable.** Cold and update
+              launches now log the splash, path and prepare timings, and
+              `--selftest` keeps every step in `logs\selftest.txt` instead of
+              losing it with the GUI console.
+            - **Repeated sentences are repaired.** If the GPU engine gets stuck
+              repeating a sentence, only that part is transcribed again on the
+              CPU and put back. If the repair fails, the original transcript
+              is kept.
+            - **Find speakers is faster**: it now uses all the CPU threads it
+              is given.
+            - **Transcription starts sooner.** The check for speech stops as
+              soon as it hears speech and reads the file in small blocks, so a
+              long file no longer has to fit in memory first.
+            - **Cleaner microphone audio**: a new filter when the microphone's
+              sample rate is converted, so words are less likely to be garbled.
+            - **The slow engine explains itself.** If the fast engine cannot
+              start, Show details says why.
+            - Faster startup: old versions are cleaned up in the background,
+              and the download is checked while it unpacks.
+            - Includes everything in v4.0.2 (repetition repair, faster Find
+              speakers, streaming speech gate, cleaner microphone audio,
+              visible slow-engine reason) and v4.0.1 (Pause and Resume, the
+              blinking caret, the logo in the title bar). This build replaces
+              the v4.0.2 preview; do not use both.
+
+            **Which file?**
+            - **Already have EasyScribe 4 on this PC?** Download the small
+              `EasyScribe-update-${{ inputs.tag }}.exe` and double-click it. It
+              reuses the speech models and ffmpeg from your earlier version
+              (each file is checked by its SHA-256 first), so the download is
+              much smaller and it takes almost no extra disk space.
+            - **New install, or the update says files are missing?** Download
+              the full `EasyScribe-${{ inputs.tag }}.exe`. It is attached a few
+              minutes after the update, once its checks have passed.
+
+            Either file is the whole app: double-click it. The first launch
+            unpacks into `%LOCALAPPDATA%\EasyScribe\runtime`; later launches
+            reuse that cache. Nothing is installed system-wide, and no account
+            or network connection is used.
+
+            **Size and disk (full exe):** the download is about **1.92 GB
+            (1.79 GiB)**. After the first launch the extracted runtime takes
+            about another **1.7 GB**, so a fresh install uses about **3.7 GB**
+            in total. Updating with the full exe needs up to about **5.4 GB
+            free** temporarily while the old and new runtimes coexist; the old
+            runtime is removed after the new version starts. The app checks
+            free space before unpacking and shows a clear message instead of
+            failing halfway.
+
+            **Requirements:** 64-bit Windows 10 or 11 on an x86-64 CPU with
+            **AVX2, FMA, F16C and BMI2**. File transcription uses the bundled
+            whisper.cpp Vulkan build when a GPU driver is available, and retries
+            on the CPU automatically when it is not. The CPU path is slower than
+            the Python release's GPU path but produces the same transcript.
+
+            ### What to test
+            - Transcribe audio/video files, including drag and drop and Stop.
+            - Record with **Best quality transcript after recording** and **Show words as I speak**.
+            - **Pause** and **Resume** during a recording; the timer stops while paused.
+            - The EasyScribe icon in the title bar and on the taskbar.
+            - The blinking caret in the rename box.
+            - Find speakers, name them, and rename recordings/transcripts.
+            - Privacy, Show details, changing folders, and small-window layouts.
+
+            ### Notes
+            - Windows may show SmartScreen because the exe is unsigned. Choose
+              **More info → Run anyway**.
+            - The app is fully offline. ffmpeg is restricted to local files.
+            - Temporary audio is deleted after each file and again on exit.
+            - **Licensing:** EasyScribe is MIT. sherpa-onnx is built from
+              source with text-to-speech disabled, so the GPL-3.0 `espeak-ng`
+              and `piper` components are not included. See
+              `licenses/THIRD-PARTY-NOTICES.txt` in the runtime.
+
+            Windows build: ${{ steps.revision.outputs.sha }}
+          files: |
+            dist/EasyScribe-update-${{ inputs.tag }}.exe
+            dist/EasyScribe-update-${{ inputs.tag }}.exe.sha256
+          target_commitish: ${{ steps.revision.outputs.sha }}
+          draft: true
+          prerelease: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Append the payload to the executable
         shell: pwsh
         run: |
@@ -602,90 +729,37 @@ jobs:
           $after = (Get-Item $marker).LastWriteTimeUtc
           if ($before -ne $after) { throw "The cached launch re-extracted the runtime" }
           Write-Host "Native selftest, extraction and cached launch verified."
+
+          # The small update must prepare from the runtime the full exe made.
+          $update = (Resolve-Path "dist\EasyScribe-update-$env:TAG.exe").Path
+          $third = Start-Process -FilePath $update -ArgumentList "--list-scenes" `
+            -Wait -PassThru -NoNewWindow
+          if ($third.ExitCode -ne 0) {
+            Get-ChildItem "$data\logs" -ErrorAction SilentlyContinue |
+              ForEach-Object { Get-Content $_.FullName -Tail 40 }
+            throw "The update exe could not prepare from the full runtime (exit $($third.ExitCode))"
+          }
+          # The update's archive differs from the full one, so it must have
+          # made its own complete runtime beside (or in place of) the full one.
+          $made = @(Get-ChildItem "$data\runtime" -Directory |
+            Where-Object { $_.Name -ne $runtime.Name -and $_.Name -notmatch '\.tmp-' -and
+              (Test-Path (Join-Path $_.FullName ".complete")) })
+          if ($made.Count -ne 1) { throw "The update did not make its own complete runtime" }
+          foreach ($rel in @("models\whisper\turbo-encoder.int8.onnx", "ffmpeg\ffmpeg.exe",
+                             "whispercpp\ggml-large-v3-turbo-q5_0.bin", "whispercpp\whisper-cli.exe")) {
+            if (-not (Test-Path (Join-Path $made[0].FullName $rel))) { throw "Missing from the update runtime: $rel" }
+          }
+          Write-Host "The update exe prepared from the full runtime."
           Remove-Item $data -Recurse -Force
 
-      - name: Create the pre-release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ inputs.tag }}
-          name: "EasyScribe ${{ inputs.tag }} — Rust/Rune preview"
-          body: |
-            ## EasyScribe ${{ inputs.tag }} — Rust/Rune preview
-
-            A feature-parity rebuild of EasyScribe 3.2.3 in Rust with the Rune UI.
-            This is a **pre-release for testing**, not the stable Python release.
-
-            ### What's new in v4.0.3
-            - **Startup and selftest diagnostics are reliable.** Cold and update
-              launches now log the splash, path and prepare timings, and
-              `--selftest` keeps every step in `logs\selftest.txt` instead of
-              losing it with the GUI console.
-            - **Repeated sentences are repaired.** If the GPU engine gets stuck
-              repeating a sentence, only that part is transcribed again on the
-              CPU and put back. If the repair fails, the original transcript
-              is kept.
-            - **Find speakers is faster**: it now uses all the CPU threads it
-              is given.
-            - **Transcription starts sooner.** The check for speech stops as
-              soon as it hears speech and reads the file in small blocks, so a
-              long file no longer has to fit in memory first.
-            - **Cleaner microphone audio**: a new filter when the microphone's
-              sample rate is converted, so words are less likely to be garbled.
-            - **The slow engine explains itself.** If the fast engine cannot
-              start, Show details says why.
-            - Faster startup: old versions are cleaned up in the background,
-              and the download is checked while it unpacks.
-            - Includes everything in v4.0.2 (repetition repair, faster Find
-              speakers, streaming speech gate, cleaner microphone audio,
-              visible slow-engine reason) and v4.0.1 (Pause and Resume, the
-              blinking caret, the logo in the title bar). This build replaces
-              the v4.0.2 preview; do not use both.
-
-            **One file.** Download `EasyScribe-${{ inputs.tag }}.exe` and double-click it.
-            The first launch unpacks the speech models and ffmpeg into
-            `%LOCALAPPDATA%\EasyScribe\runtime`; later launches reuse that cache.
-            Nothing is installed system-wide, and no account or network connection is used.
-
-            **Size and disk:** the download is about **1.92 GB (1.79 GiB)** and
-            every update is a full download of the same size. After the first
-            launch the extracted runtime takes about another **1.7 GB**, so a
-            fresh install uses about **3.7 GB** in total. Updating an existing
-            copy needs up to about **5.4 GB free** temporarily while the old and
-            new runtimes coexist; the old runtime is removed after the new
-            version starts. The app checks free space before unpacking and shows
-            a clear message instead of failing halfway.
-
-            **Requirements:** 64-bit Windows 10 or 11 on an x86-64 CPU with
-            **AVX2, FMA, F16C and BMI2**. File transcription uses the bundled
-            whisper.cpp Vulkan build when a GPU driver is available, and retries
-            on the CPU automatically when it is not. The CPU path is slower than
-            the Python release's GPU path but produces the same transcript.
-
-            ### What to test
-            - Transcribe audio/video files, including drag and drop and Stop.
-            - Record with **Best quality transcript after recording** and **Show words as I speak**.
-            - **Pause** and **Resume** during a recording; the timer stops while paused.
-            - The EasyScribe icon in the title bar and on the taskbar.
-            - The blinking caret in the rename box.
-            - Find speakers, name them, and rename recordings/transcripts.
-            - Privacy, Show details, changing folders, and small-window layouts.
-
-            ### Notes
-            - Windows may show SmartScreen because the exe is unsigned. Choose
-              **More info → Run anyway**.
-            - The app is fully offline. ffmpeg is restricted to local files.
-            - Temporary audio is deleted after each file and again on exit.
-            - **Licensing:** EasyScribe is MIT. sherpa-onnx is built from
-              source with text-to-speech disabled, so the GPL-3.0 `espeak-ng`
-              and `piper` components are not included. See
-              `licenses/THIRD-PARTY-NOTICES.txt` in the runtime.
-
-            Windows build: ${{ steps.revision.outputs.sha }}
-          files: |
-            dist/EasyScribe-${{ inputs.tag }}.exe
-            dist/EasyScribe-${{ inputs.tag }}.exe.sha256
-          target_commitish: ${{ steps.revision.outputs.sha }}
-          draft: true
-          prerelease: true
+      - name: Attach the full exe to the release
+        shell: pwsh
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload $env:TAG `
+            "dist\EasyScribe-$env:TAG.exe" `
+            "dist\EasyScribe-$env:TAG.exe.sha256" `
+            --clobber -R $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -ne 0) { throw "Could not attach the full exe to the release" }
+

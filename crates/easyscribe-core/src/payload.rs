@@ -22,6 +22,32 @@ pub const FOOTER_SIZE: usize = 128;
 pub const CONTAINER_VERSION: u16 = 1;
 pub const RUNTIME_MARKER: &str = ".complete";
 
+/// Footer flag: this exe is the small update. Its archive lists every runtime
+/// file, but leaves out the large downloaded ones ([`UPDATE_KEEP`]), which are
+/// reused from an earlier runtime on this computer.
+pub const FLAG_UPDATE: u16 = 1;
+
+/// Runtime paths the small update leaves out. Only downloaded files belong
+/// here: their bytes stay the same between releases. Files built in CI (the
+/// app, whisper-cli and its DLLs) can change on every build, so they always
+/// ship.
+pub const UPDATE_KEEP: &[&str] = &[
+    "models/",
+    "ffmpeg/",
+    "whispercpp/ggml-large-v3-turbo-q5_0.bin",
+];
+
+/// Whether the small update leaves `path` out of its archive.
+pub fn is_update_kept(path: &str) -> bool {
+    UPDATE_KEEP.iter().any(|keep| {
+        if keep.ends_with('/') {
+            path.starts_with(keep)
+        } else {
+            path == *keep
+        }
+    })
+}
+
 /// Wall time spent in `prepare`, recorded so the main process can log it after
 /// the file logger is initialised. Stored as f64 bits in an atomic.
 static LAST_PREPARE_SECONDS: AtomicU64 = AtomicU64::new(0);
@@ -116,6 +142,10 @@ impl Footer {
             app_version,
             build_id,
         })
+    }
+
+    pub fn is_update(&self) -> bool {
+        self.flags & FLAG_UPDATE != 0
     }
 
     pub fn cache_key(&self) -> String {
@@ -463,11 +493,23 @@ fn extract_to_with_progress<F: FnMut(&str, f32)>(
         // A mismatch deletes staging before the completion marker is written.
         let mut hashing = HashingReader::new(file.take(footer.payload_size));
         progress("Unpacking the app files", 0.05);
-        extract_zip_with_progress(&mut hashing, footer.payload_size, &staging, progress)?;
+        // The small update unpacks little; most of its time goes on checking
+        // the reused files, so its unpack takes a smaller share of the bar.
+        let unpack_end = if footer.is_update() { 0.25 } else { 0.95 };
+        extract_zip_with_progress(
+            &mut hashing,
+            footer.payload_size,
+            &staging,
+            (0.05, unpack_end),
+            progress,
+        )?;
         if hashing.finish().as_slice() != footer.payload_sha256 {
             return Err(Error::Payload(
                 "The app files could not be verified. Download EasyScribe again.".into(),
             ));
+        }
+        if footer.is_update() {
+            link_kept_files(runtime_root, &staging, footer, (unpack_end, 0.95), progress)?;
         }
         if !required_files_present(&staging) {
             return Err(Error::Payload(
@@ -555,6 +597,7 @@ fn extract_zip_with_progress<R: Read, F: FnMut(&str, f32)>(
     reader: &mut HashingReader<R>,
     payload_size: u64,
     dest: &Path,
+    (start, end): (f32, f32),
     progress: &mut F,
 ) -> Result<()> {
     loop {
@@ -584,14 +627,103 @@ fn extract_zip_with_progress<R: Read, F: FnMut(&str, f32)>(
             reader.bytes
         };
         let fraction = (consumed as f32 / payload_size.max(1) as f32).clamp(0.0, 1.0);
-        progress("Unpacking the app files", 0.05 + 0.90 * fraction);
+        progress("Unpacking the app files", start + (end - start) * fraction);
     }
     // The streaming reader stops at the central-directory signature. Drain
     // the rest (central directory and end record) so the hash covers the
     // whole payload.
     std::io::copy(reader, &mut std::io::sink())?;
-    progress("Checking the app files", 0.96);
+    progress("Checking the app files", end);
     Ok(())
+}
+
+/// Shown when the small update finds no earlier runtime with the files it
+/// leaves out (a new computer, a cleared cache, or a release with new models).
+fn update_needs_full_exe(version: &str) -> Error {
+    Error::Payload(format!(
+        "This is the small EasyScribe update. It reuses the speech models from an earlier EasyScribe 4 on this computer, and they were not found. Download the full EasyScribe-v{version}.exe instead."
+    ))
+}
+
+/// Put every file the small update left out into `staging`, reusing an
+/// earlier runtime's copy. Each candidate is matched by the SHA-256 in that
+/// runtime's manifest and hashed again before use, so a changed or damaged
+/// file is never reused. Hard links cost no disk space and survive the old
+/// runtime's removal; a copy is the fallback where links are not possible.
+/// The caller holds the cache lock, so cleanup cannot remove a source.
+fn link_kept_files<F: FnMut(&str, f32)>(
+    runtime_root: &Path,
+    staging: &Path,
+    footer: &Footer,
+    (start, end): (f32, f32),
+    progress: &mut F,
+) -> Result<()> {
+    let manifest: Manifest =
+        serde_json::from_slice(&std::fs::read(staging.join("manifest.json"))?)?;
+    let kept: Vec<&ManifestFile> = manifest.files.iter().filter(|f| f.kept).collect();
+    if kept.is_empty() {
+        return Ok(());
+    }
+    let sources = earlier_runtime_files(runtime_root);
+    let total: u64 = kept.iter().map(|f| f.size).sum::<u64>().max(1);
+    let mut done = 0_u64;
+    for file in kept {
+        let target = staging.join(sanitize_relative(Path::new(&file.path))?);
+        let source = sources
+            .iter()
+            .filter(|(sha, size, _)| *sha == file.sha256 && *size == file.size)
+            .map(|(_, _, path)| path)
+            .find(|path| {
+                std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == file.size)
+                    && sha256_file(path).is_ok_and(|sha| sha == file.sha256)
+            })
+            .ok_or_else(|| update_needs_full_exe(&footer.app_version))?;
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        if std::fs::hard_link(source, &target).is_err() {
+            std::fs::copy(source, &target)?;
+        }
+        done += file.size;
+        let fraction = done as f32 / total as f32;
+        progress(
+            "Reusing the speech models",
+            start + (end - start) * fraction,
+        );
+    }
+    Ok(())
+}
+
+/// `(sha256, size, absolute path)` for every file listed in the manifest of
+/// each complete earlier runtime under `runtime_root`.
+fn earlier_runtime_files(runtime_root: &Path) -> Vec<(String, u64, PathBuf)> {
+    let Ok(entries) = std::fs::read_dir(runtime_root) else {
+        return Vec::new();
+    };
+    let mut files = Vec::new();
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with("v1-") || name.contains(".tmp-") || !dir.join(RUNTIME_MARKER).is_file()
+        {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(dir.join("manifest.json")) else {
+            continue;
+        };
+        let Ok(manifest) = serde_json::from_slice::<Manifest>(&bytes) else {
+            continue;
+        };
+        // A runtime made by an earlier update holds its kept files as well
+        // (linked in), so every listed file is a candidate; the size and
+        // hash checks reject one that is missing or changed.
+        for file in manifest.files {
+            if let Ok(relative) = sanitize_relative(Path::new(&file.path)) {
+                files.push((file.sha256, file.size, dir.join(relative)));
+            }
+        }
+    }
+    files
 }
 
 fn runtime_created(path: &Path) -> Option<u64> {
@@ -758,6 +890,10 @@ struct ManifestFile {
     size: u64,
     method: String,
     sha256: String,
+    /// Small update only: listed, but not in the archive. Reused from an
+    /// earlier runtime instead.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    kept: bool,
 }
 
 /// Build the appendable archive for `payload_dir`. Returns the container bytes
@@ -789,6 +925,7 @@ pub fn build_container(payload_dir: &Path, app_version: &str, build_id: &str) ->
             size,
             method: method.into(),
             sha256: sha256_file(file)?,
+            kept: false,
         });
     }
     let manifest = Manifest {
@@ -952,6 +1089,19 @@ pub fn pack_streaming(
     app_version: &str,
     build_id: &str,
 ) -> Result<Footer> {
+    pack_streaming_with(binary, payload_dir, out, app_version, build_id, false)
+}
+
+/// [`pack_streaming`], or with `update` the small update exe: the same
+/// manifest, but the [`UPDATE_KEEP`] files are listed and left out.
+pub fn pack_streaming_with(
+    binary: &Path,
+    payload_dir: &Path,
+    out: &Path,
+    app_version: &str,
+    build_id: &str,
+    update: bool,
+) -> Result<Footer> {
     if let Some(parent) = out.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -960,7 +1110,7 @@ pub fn pack_streaming(
         uuid::Uuid::new_v4().simple()
     ));
     let result = (|| -> Result<Footer> {
-        write_container_file(&temp, payload_dir, app_version, build_id)?;
+        write_container_file(&temp, payload_dir, app_version, build_id, update)?;
         let payload_size = std::fs::metadata(&temp)?.len();
         let payload_sha256 = sha256_file_bytes(&temp)?;
         let (manifest_offset, manifest_size) = inspect_container(&temp)?;
@@ -973,7 +1123,7 @@ pub fn pack_streaming(
         output.flush()?;
         let footer = Footer {
             version: CONTAINER_VERSION,
-            flags: 0,
+            flags: if update { FLAG_UPDATE } else { 0 },
             payload_offset,
             payload_size,
             // The footer stores the manifest position relative to the payload
@@ -997,6 +1147,7 @@ fn write_container_file(
     payload_dir: &Path,
     app_version: &str,
     build_id: &str,
+    update: bool,
 ) -> Result<()> {
     let mut files: Vec<PathBuf> = Vec::new();
     collect_files(payload_dir, &mut files)?;
@@ -1013,16 +1164,20 @@ fn write_container_file(
         let relative = relative.to_string_lossy().replace('\\', "/");
         let size = std::fs::metadata(file)?.len();
         total += size;
+        let kept = update && is_update_kept(&relative);
         manifest_files.push(ManifestFile {
-            path: relative,
-            size,
-            method: if size > 8 * 1024 * 1024 {
+            method: if kept {
+                "kept"
+            } else if size > 8 * 1024 * 1024 {
                 "store"
             } else {
                 "deflate"
             }
             .into(),
+            path: relative,
+            size,
             sha256: sha256_file(file)?,
+            kept,
         });
     }
     let manifest = Manifest {
@@ -1051,6 +1206,9 @@ fn write_container_file(
             .unwrap()
             .to_string_lossy()
             .replace('\\', "/");
+        if update && is_update_kept(&relative) {
+            continue;
+        }
         let size = std::fs::metadata(file)?.len();
         let options = if size > 8 * 1024 * 1024 {
             zip::write::SimpleFileOptions::default()
@@ -1283,6 +1441,7 @@ mod tests {
             &mut reader,
             container.len() as u64,
             &dest,
+            (0.05, 0.95),
             &mut |stage, fraction| {
                 stages.push((stage.to_owned(), fraction));
             },
@@ -1306,8 +1465,159 @@ mod tests {
         let mut reader = HashingReader::new(std::io::Cursor::new(corrupt.as_slice()));
         // A flipped byte either fails the zip reader or produces a hash that
         // does not match the footer. Both are handled by the caller.
-        let _ = extract_zip_with_progress(&mut reader, corrupt.len() as u64, &dest, &mut |_, _| {});
+        let _ = extract_zip_with_progress(
+            &mut reader,
+            corrupt.len() as u64,
+            &dest,
+            (0.05, 0.95),
+            &mut |_, _| {},
+        );
         assert_ne!(reader.finish().as_slice(), expected.as_slice());
+    }
+
+    const RUNTIME_FILES: &[&str] = &[
+        "models/silero_vad.onnx",
+        "models/diarization/segmentation.onnx",
+        "models/diarization/embedding.onnx",
+        "models/whisper/turbo-encoder.int8.onnx",
+        "models/whisper/turbo-decoder.int8.onnx",
+        "models/whisper/turbo-tokens.txt",
+        "whispercpp/ggml-large-v3-turbo-q5_0.bin",
+        "whispercpp/whisper-cli.exe",
+        "whispercpp/whisper.dll",
+        "whispercpp/ggml.dll",
+        "whispercpp/ggml-base.dll",
+        "whispercpp/ggml-cpu.dll",
+        "whispercpp/ggml-vulkan.dll",
+        "whispercpp/vulkan-1.dll",
+        "whispercpp/vcruntime140.dll",
+        "whispercpp/vcruntime140_1.dll",
+        "whispercpp/msvcp140.dll",
+        "whispercpp/vcomp140.dll",
+        "ffmpeg/ffmpeg.exe",
+        "ffmpeg/ffprobe.exe",
+        "assets/EasyScribe.ico",
+        "assets/EasyScribe.png",
+        "assets/selftest_speech.wav",
+        "assets/selftest_speech.txt",
+        "licenses/THIRD-PARTY-NOTICES.txt",
+        "licenses/Vulkan-Loader-Apache-2.0.txt",
+        "licenses/Microsoft-VC-Redistributable.txt",
+        "LICENSE",
+    ];
+
+    /// A payload folder with every required runtime file. `build` changes
+    /// the bytes of the files CI builds, as a new release would.
+    fn write_payload(root: &Path, build: &str) -> PathBuf {
+        let payload = root.join(format!("payload-{build}"));
+        for rel in RUNTIME_FILES {
+            let path = payload.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let body = if is_update_kept(rel) {
+                format!("downloaded {rel}").repeat(200)
+            } else {
+                format!("{build} {rel}")
+            };
+            std::fs::write(path, body).unwrap();
+        }
+        payload
+    }
+
+    /// Pack `payload` and unpack it into `runtime_root` the way a launch does.
+    fn pack_and_unpack(
+        root: &Path,
+        runtime_root: &Path,
+        payload: &Path,
+        version: &str,
+        update: bool,
+    ) -> Result<(Footer, PathBuf)> {
+        let binary = root.join("app.exe");
+        std::fs::write(&binary, b"fake windows app").unwrap();
+        let kind = if update { "update" } else { "full" };
+        let exe = root.join(format!("EasyScribe-{version}-{kind}.exe"));
+        let footer = pack_streaming_with(&binary, payload, &exe, version, version, update)?;
+        std::fs::create_dir_all(runtime_root).unwrap();
+        let runtime = runtime_root.join(footer.cache_key());
+        extract_to_with_progress(&exe, &footer, runtime_root, &runtime, &mut |_, _| {})?;
+        Ok((footer, runtime))
+    }
+
+    #[test]
+    fn update_reuses_the_downloaded_files_of_an_earlier_runtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime_root = dir.path().join("runtime");
+        let old = write_payload(dir.path(), "4.0.3");
+        let (_, old_runtime) =
+            pack_and_unpack(dir.path(), &runtime_root, &old, "4.0.3", false).unwrap();
+
+        let new = write_payload(dir.path(), "4.0.4");
+        let (footer, runtime) =
+            pack_and_unpack(dir.path(), &runtime_root, &new, "4.0.4", true).unwrap();
+        assert!(footer.is_update());
+        assert!(cache_complete(&runtime, &footer));
+        for rel in RUNTIME_FILES {
+            assert_eq!(
+                std::fs::read(runtime.join(rel)).unwrap(),
+                std::fs::read(new.join(rel)).unwrap(),
+                "{rel}"
+            );
+        }
+
+        // The archive holds only the files that change between builds.
+        let exe = dir.path().join("EasyScribe-4.0.4-update.exe");
+        let bytes = std::fs::read(&exe).unwrap();
+        let start = footer.payload_offset as usize;
+        let archive = &bytes[start..start + footer.payload_size as usize];
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(archive)).unwrap();
+        assert!(zip.by_name("whispercpp/whisper-cli.exe").is_ok());
+        assert!(zip.by_name("models/silero_vad.onnx").is_err());
+        assert!(zip.by_name("ffmpeg/ffmpeg.exe").is_err());
+        assert!(
+            zip.by_name("whispercpp/ggml-large-v3-turbo-q5_0.bin")
+                .is_err()
+        );
+
+        // The kept files survive the old runtime's removal, and a second
+        // update can reuse them from the runtime the first update made.
+        std::fs::remove_dir_all(&old_runtime).unwrap();
+        assert!(cache_complete(&runtime, &footer));
+        let newer = write_payload(dir.path(), "4.0.5");
+        let (footer, runtime) =
+            pack_and_unpack(dir.path(), &runtime_root, &newer, "4.0.5", true).unwrap();
+        assert!(cache_complete(&runtime, &footer));
+    }
+
+    #[test]
+    fn update_without_an_earlier_runtime_asks_for_the_full_exe() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime_root = dir.path().join("runtime");
+        let payload = write_payload(dir.path(), "4.0.4");
+        let error = pack_and_unpack(dir.path(), &runtime_root, &payload, "4.0.4", true)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("full EasyScribe-v4.0.4.exe"), "{error}");
+        let left: Vec<_> = std::fs::read_dir(&runtime_root).unwrap().collect();
+        assert!(left.is_empty(), "staging was left behind");
+    }
+
+    #[test]
+    fn update_never_reuses_a_changed_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime_root = dir.path().join("runtime");
+        let old = write_payload(dir.path(), "4.0.3");
+        let (_, old_runtime) =
+            pack_and_unpack(dir.path(), &runtime_root, &old, "4.0.3", false).unwrap();
+        // Same size, different bytes: only the hash check can catch it.
+        let model = old_runtime.join("models/silero_vad.onnx");
+        let mut bytes = std::fs::read(&model).unwrap();
+        bytes[0] ^= 1;
+        std::fs::write(&model, bytes).unwrap();
+
+        let new = write_payload(dir.path(), "4.0.4");
+        let error = pack_and_unpack(dir.path(), &runtime_root, &new, "4.0.4", true)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("full EasyScribe-v4.0.4.exe"), "{error}");
     }
 
     #[test]

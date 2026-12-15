@@ -29,8 +29,12 @@ jobs:
         # build-script output, but not the download cache the output points at.
         # Re-running build.rs restores or downloads the shared libraries that
         # the linker needs.
+        # sherpa-rs-sys copies its shared libraries into target/debug/deps
+        # and panics if that folder does not exist yet (a clean build, e.g.
+        # after a new stable Rust empties the cache).
         run: |
           rm -rf target/debug/build/sherpa-rs-sys-* target/debug/.fingerprint/sherpa-rs-sys-*
+          mkdir -p target/debug/deps
       - name: Tests
         run: cargo test --workspace
 
@@ -40,5 +44,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Create the folder sherpa-rs-sys copies its DLLs into
+        shell: bash
+        run: mkdir -p target/debug/deps
       - name: Check the Windows app
         run: cargo check --workspace

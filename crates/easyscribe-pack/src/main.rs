@@ -4,6 +4,10 @@
 //! a hashed ZIP overlay and a 128-byte footer. The app extracts the overlay
 //! once into its per-user runtime cache.
 //!
+//! With `--update` it writes the small update exe instead: the same manifest,
+//! but the downloaded models and ffmpeg are left out and reused from an
+//! earlier EasyScribe 4 runtime on the user's computer.
+//!
 //! ```text
 //! cargo run -p easyscribe-pack --release -- \
 //!   --binary target/x86_64-pc-windows-msvc/release/easyscribe.exe \
@@ -29,6 +33,7 @@ fn run() -> Result<(), String> {
     let mut out = PathBuf::from("dist/EasyScribe.exe");
     let mut version = easyscribe_core::APP_VERSION.to_owned();
     let mut build_id = String::new();
+    let mut update = false;
 
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -39,10 +44,11 @@ fn run() -> Result<(), String> {
             "--out" => out = PathBuf::from(value()?),
             "--version" => version = value()?,
             "--build-id" => build_id = value()?,
+            "--update" => update = true,
             "-h" | "--help" => {
                 println!(
                     "Usage: easyscribe-pack [--binary EXE] [--payload DIR] [--out EXE] \
-                     [--version VERSION] [--build-id ID]"
+                     [--version VERSION] [--build-id ID] [--update]"
                 );
                 return Ok(());
             }
@@ -70,8 +76,15 @@ fn run() -> Result<(), String> {
     println!("Packing {}", out.display());
     println!("  binary:  {}", binary.display());
     println!("  payload: {}", payload_dir.display());
-    let footer = payload::pack_streaming(&binary, &payload_dir, &out, &version, &build_id)
-        .map_err(|e| e.to_string())?;
+    if update {
+        println!(
+            "  kind:    small update (reuses {:?})",
+            payload::UPDATE_KEEP
+        );
+    }
+    let footer =
+        payload::pack_streaming_with(&binary, &payload_dir, &out, &version, &build_id, update)
+            .map_err(|e| e.to_string())?;
     let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or_default();
     println!(
         "Wrote {} ({:.1} MB), build {}, payload {:.1} MB",
