@@ -2,9 +2,9 @@ name: Rune build
 
 on:
   push:
-    branches: [rune-rewrite]
+    branches: [main, rune-rewrite]
   pull_request:
-    branches: [rune-rewrite]
+    branches: [main, rune-rewrite]
   workflow_dispatch:
 
 jobs:
