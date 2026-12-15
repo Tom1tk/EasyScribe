@@ -1,8 +1,8 @@
 name: Rune Windows Release
 
 # Builds the single-file Rust/Rune EasyScribe.exe and creates it as a draft
-# pre-release. The small update exe is packed first and creates the release,
-# so it is there within minutes; the full exe is attached once it has passed
+# pre-release. The draft is created first, the small update exe is attached
+# as soon as it is packed, and the full exe once it has passed
 # its checks and the selftest (which also runs the update on top of it).
 # Manual dispatch only. After the checks, publish the draft with
 # `gh release edit --draft=false`; `prerelease: true` keeps it out of `Latest`
@@ -76,6 +76,118 @@ jobs:
           }
           Write-Host "Building pre-release $env:TAG"
           Add-Content $env:GITHUB_ENV "APP_VERSION=$version"
+
+      # Created first, while the build commit is still the branch tip: GitHub
+      # answers 403 when GITHUB_TOKEN creates a release whose target is a
+      # commit that is no longer a branch tip (a push during the build moved
+      # it). The update exe and the full exe are attached later. A rerun for
+      # the same tag updates the existing draft.
+      - name: Create the draft pre-release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TITLE: "EasyScribe ${{ inputs.tag }} — Rust/Rune preview"
+          SHA: ${{ steps.revision.outputs.sha }}
+          NOTES: |
+            ## EasyScribe ${{ inputs.tag }} — Rust/Rune preview
+
+            A feature-parity rebuild of EasyScribe 3.2.3 in Rust with the Rune UI.
+            This is a **pre-release for testing**, not the stable Python release.
+
+            ### What's new in v4.0.3
+            - **A small update exe.** If EasyScribe 4 is already on your PC,
+              `EasyScribe-update-${{ inputs.tag }}.exe` updates it without
+              downloading the speech models again (see "Which file?" below).
+            - **Settings** replaces the Privacy button. It holds the privacy
+              information and a switch for the **offline agent server**, which
+              lets AI agents on this PC transcribe files with the same options
+              and logs as the app (MCP over local stdio; nothing goes online).
+            - **Startup and selftest diagnostics are reliable.** Cold and update
+              launches now log the splash, path and prepare timings, and
+              `--selftest` keeps every step in `logs\selftest.txt` instead of
+              losing it with the GUI console.
+            - **Repeated sentences are repaired.** If the GPU engine gets stuck
+              repeating a sentence, only that part is transcribed again on the
+              CPU and put back. If the repair fails, the original transcript
+              is kept.
+            - **Find speakers is faster**: it now uses all the CPU threads it
+              is given.
+            - **Transcription starts sooner.** The check for speech stops as
+              soon as it hears speech and reads the file in small blocks, so a
+              long file no longer has to fit in memory first.
+            - **Cleaner microphone audio**: a new filter when the microphone's
+              sample rate is converted, so words are less likely to be garbled.
+            - **The slow engine explains itself.** If the fast engine cannot
+              start, Show details says why.
+            - Faster startup: old versions are cleaned up in the background,
+              and the download is checked while it unpacks.
+            - Includes everything in v4.0.2 (repetition repair, faster Find
+              speakers, streaming speech gate, cleaner microphone audio,
+              visible slow-engine reason) and v4.0.1 (Pause and Resume, the
+              blinking caret, the logo in the title bar). This build replaces
+              the v4.0.2 preview; do not use both.
+
+            **Which file?**
+            - **Already have EasyScribe 4 on this PC?** Download the small
+              `EasyScribe-update-${{ inputs.tag }}.exe` and double-click it. It
+              reuses the speech models and ffmpeg from your earlier version
+              (each file is checked by its SHA-256 first), so the download is
+              much smaller and it takes almost no extra disk space.
+            - **New install, or the update says files are missing?** Download
+              the full `EasyScribe-${{ inputs.tag }}.exe`. It is attached a few
+              minutes after the update, once its checks have passed.
+
+            Either file is the whole app: double-click it. The first launch
+            unpacks into `%LOCALAPPDATA%\EasyScribe\runtime`; later launches
+            reuse that cache. Nothing is installed system-wide, and no account
+            or network connection is used.
+
+            **Size and disk (full exe):** the download is about **1.92 GB
+            (1.79 GiB)**. After the first launch the extracted runtime takes
+            about another **1.7 GB**, so a fresh install uses about **3.7 GB**
+            in total. Updating with the full exe needs up to about **5.4 GB
+            free** temporarily while the old and new runtimes coexist; the old
+            runtime is removed after the new version starts. The app checks
+            free space before unpacking and shows a clear message instead of
+            failing halfway.
+
+            **Requirements:** 64-bit Windows 10 or 11 on an x86-64 CPU with
+            **AVX2, FMA, F16C and BMI2**. File transcription uses the bundled
+            whisper.cpp Vulkan build when a GPU driver is available, and retries
+            on the CPU automatically when it is not. The CPU path is slower than
+            the Python release's GPU path but produces the same transcript.
+
+            ### What to test
+            - Transcribe audio/video files, including drag and drop and Stop.
+            - Record with **Best quality transcript after recording** and **Show words as I speak**.
+            - **Pause** and **Resume** during a recording; the timer stops while paused.
+            - The EasyScribe icon in the title bar and on the taskbar.
+            - The blinking caret in the rename box.
+            - Find speakers, name them, and rename recordings/transcripts.
+            - Privacy, Show details, changing folders, and small-window layouts.
+
+            ### Notes
+            - Windows may show SmartScreen because the exe is unsigned. Choose
+              **More info → Run anyway**.
+            - The app is fully offline. ffmpeg is restricted to local files.
+            - Temporary audio is deleted after each file and again on exit.
+            - **Licensing:** EasyScribe is MIT. sherpa-onnx is built from
+              source with text-to-speech disabled, so the GPL-3.0 `espeak-ng`
+              and `piper` components are not included. See
+              `licenses/THIRD-PARTY-NOTICES.txt` in the runtime.
+
+            Windows build: ${{ steps.revision.outputs.sha }}
+        run: |
+          $env:NOTES | Set-Content -Encoding utf8 release-notes.md
+          gh release view $env:TAG -R $env:GITHUB_REPOSITORY --json isDraft 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            gh release edit $env:TAG -R $env:GITHUB_REPOSITORY --title $env:TITLE --notes-file release-notes.md --draft --prerelease
+            if ($LASTEXITCODE -ne 0) { throw "Could not update the existing draft release" }
+          } else {
+            gh release create $env:TAG -R $env:GITHUB_REPOSITORY --draft --prerelease `
+              --target $env:SHA --title $env:TITLE --notes-file release-notes.md
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Could not create the draft release" }
 
       - name: Set up the MSVC toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -558,117 +670,13 @@ jobs:
           "$hash  EasyScribe-update-$env:TAG.exe" | Set-Content -Encoding ascii "$out.sha256"
           Get-Content "$out.sha256"
 
-      # gh, not softprops/action-gh-release: on 2026-12-15 the action got a 403
-      # creating this draft while the same token created drafts through the
-      # API. A rerun for the same tag updates the existing draft.
-      - name: Create the pre-release with the update exe
+      - name: Attach the update exe to the release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TITLE: "EasyScribe ${{ inputs.tag }} — Rust/Rune preview"
-          SHA: ${{ steps.revision.outputs.sha }}
-          NOTES: |
-            ## EasyScribe ${{ inputs.tag }} — Rust/Rune preview
-
-            A feature-parity rebuild of EasyScribe 3.2.3 in Rust with the Rune UI.
-            This is a **pre-release for testing**, not the stable Python release.
-
-            ### What's new in v4.0.3
-            - **A small update exe.** If EasyScribe 4 is already on your PC,
-              `EasyScribe-update-${{ inputs.tag }}.exe` updates it without
-              downloading the speech models again (see "Which file?" below).
-            - **Settings** replaces the Privacy button. It holds the privacy
-              information and a switch for the **offline agent server**, which
-              lets AI agents on this PC transcribe files with the same options
-              and logs as the app (MCP over local stdio; nothing goes online).
-            - **Startup and selftest diagnostics are reliable.** Cold and update
-              launches now log the splash, path and prepare timings, and
-              `--selftest` keeps every step in `logs\selftest.txt` instead of
-              losing it with the GUI console.
-            - **Repeated sentences are repaired.** If the GPU engine gets stuck
-              repeating a sentence, only that part is transcribed again on the
-              CPU and put back. If the repair fails, the original transcript
-              is kept.
-            - **Find speakers is faster**: it now uses all the CPU threads it
-              is given.
-            - **Transcription starts sooner.** The check for speech stops as
-              soon as it hears speech and reads the file in small blocks, so a
-              long file no longer has to fit in memory first.
-            - **Cleaner microphone audio**: a new filter when the microphone's
-              sample rate is converted, so words are less likely to be garbled.
-            - **The slow engine explains itself.** If the fast engine cannot
-              start, Show details says why.
-            - Faster startup: old versions are cleaned up in the background,
-              and the download is checked while it unpacks.
-            - Includes everything in v4.0.2 (repetition repair, faster Find
-              speakers, streaming speech gate, cleaner microphone audio,
-              visible slow-engine reason) and v4.0.1 (Pause and Resume, the
-              blinking caret, the logo in the title bar). This build replaces
-              the v4.0.2 preview; do not use both.
-
-            **Which file?**
-            - **Already have EasyScribe 4 on this PC?** Download the small
-              `EasyScribe-update-${{ inputs.tag }}.exe` and double-click it. It
-              reuses the speech models and ffmpeg from your earlier version
-              (each file is checked by its SHA-256 first), so the download is
-              much smaller and it takes almost no extra disk space.
-            - **New install, or the update says files are missing?** Download
-              the full `EasyScribe-${{ inputs.tag }}.exe`. It is attached a few
-              minutes after the update, once its checks have passed.
-
-            Either file is the whole app: double-click it. The first launch
-            unpacks into `%LOCALAPPDATA%\EasyScribe\runtime`; later launches
-            reuse that cache. Nothing is installed system-wide, and no account
-            or network connection is used.
-
-            **Size and disk (full exe):** the download is about **1.92 GB
-            (1.79 GiB)**. After the first launch the extracted runtime takes
-            about another **1.7 GB**, so a fresh install uses about **3.7 GB**
-            in total. Updating with the full exe needs up to about **5.4 GB
-            free** temporarily while the old and new runtimes coexist; the old
-            runtime is removed after the new version starts. The app checks
-            free space before unpacking and shows a clear message instead of
-            failing halfway.
-
-            **Requirements:** 64-bit Windows 10 or 11 on an x86-64 CPU with
-            **AVX2, FMA, F16C and BMI2**. File transcription uses the bundled
-            whisper.cpp Vulkan build when a GPU driver is available, and retries
-            on the CPU automatically when it is not. The CPU path is slower than
-            the Python release's GPU path but produces the same transcript.
-
-            ### What to test
-            - Transcribe audio/video files, including drag and drop and Stop.
-            - Record with **Best quality transcript after recording** and **Show words as I speak**.
-            - **Pause** and **Resume** during a recording; the timer stops while paused.
-            - The EasyScribe icon in the title bar and on the taskbar.
-            - The blinking caret in the rename box.
-            - Find speakers, name them, and rename recordings/transcripts.
-            - Privacy, Show details, changing folders, and small-window layouts.
-
-            ### Notes
-            - Windows may show SmartScreen because the exe is unsigned. Choose
-              **More info → Run anyway**.
-            - The app is fully offline. ffmpeg is restricted to local files.
-            - Temporary audio is deleted after each file and again on exit.
-            - **Licensing:** EasyScribe is MIT. sherpa-onnx is built from
-              source with text-to-speech disabled, so the GPL-3.0 `espeak-ng`
-              and `piper` components are not included. See
-              `licenses/THIRD-PARTY-NOTICES.txt` in the runtime.
-
-            Windows build: ${{ steps.revision.outputs.sha }}
         run: |
-          $env:NOTES | Set-Content -Encoding utf8 release-notes.md
-          $files = @("dist\EasyScribe-update-$env:TAG.exe", "dist\EasyScribe-update-$env:TAG.exe.sha256")
-          gh release view $env:TAG -R $env:GITHUB_REPOSITORY --json isDraft 2>$null | Out-Null
-          if ($LASTEXITCODE -eq 0) {
-            gh release edit $env:TAG -R $env:GITHUB_REPOSITORY --title $env:TITLE --notes-file release-notes.md --draft --prerelease
-            if ($LASTEXITCODE -ne 0) { throw "Could not update the existing draft release" }
-            gh release upload $env:TAG @files --clobber -R $env:GITHUB_REPOSITORY
-          } else {
-            gh release create $env:TAG @files -R $env:GITHUB_REPOSITORY --draft --prerelease `
-              --target $env:SHA --title $env:TITLE --notes-file release-notes.md
-          }
-          if ($LASTEXITCODE -ne 0) { throw "Could not create the draft release" }
+          gh release upload $env:TAG "dist\EasyScribe-update-$env:TAG.exe" "dist\EasyScribe-update-$env:TAG.exe.sha256" --clobber -R $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -ne 0) { throw "Could not attach the update exe" }
 
       - name: Save the Rust build
         if: steps.rust-cache.outputs.cache-hit != 'true'
