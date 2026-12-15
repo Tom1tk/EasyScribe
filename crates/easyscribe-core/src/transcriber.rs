@@ -172,6 +172,35 @@ pub fn transcribe(
     Ok(raw_segments)
 }
 
+/// Extract `input`'s audio to a temporary WAV, transcribe it into
+/// `request.output_path`, and always remove the temporary file. The agent
+/// server uses this; the window's batch worker runs the same steps inline so
+/// it can report each file's state.
+#[allow(clippy::too_many_arguments)]
+pub fn transcribe_media(
+    paths: &Paths,
+    engine: &TranscriptionEngine,
+    input: &Path,
+    output: &Path,
+    add_timestamps: bool,
+    diarize: bool,
+    cancel: &CancelToken,
+    reporter: &Arc<dyn Reporter>,
+) -> Result<Vec<Segment>> {
+    reporter.status(Status::ExtractingAudio);
+    reporter.progress(0.0);
+    let temp = crate::ffmpeg::extract_audio(paths, input, cancel, reporter.as_ref())?;
+    let request = TranscribeRequest {
+        audio_path: &temp,
+        output_path: output,
+        add_timestamps,
+        diarize,
+    };
+    let result = transcribe(paths, engine, &request, cancel, reporter, None);
+    let _ = std::fs::remove_file(&temp);
+    result
+}
+
 /// Find speakers and build the speaker-labelled text. If `naming` is provided,
 /// it is called after diarization with clips and shares.
 pub fn speaker_transcript(

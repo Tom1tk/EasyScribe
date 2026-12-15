@@ -9,7 +9,9 @@
 mod app;
 mod dialogs;
 mod legacy;
+mod mcp;
 mod platform;
+mod settings_view;
 mod theme;
 mod views;
 mod widgets;
@@ -49,6 +51,9 @@ fn main() {
     easyscribe_core::offline::install();
     if let Some(code) = worker_mode() {
         std::process::exit(code);
+    }
+    if mcp::requested() {
+        std::process::exit(mcp::run());
     }
     let headless = std::env::args().any(|a| {
         matches!(
@@ -848,7 +853,8 @@ const SCENES: &[Scene] = &[
     ("live", scene_live),
     ("naming", scene_naming),
     ("find", scene_find),
-    ("privacy", scene_privacy),
+    ("settings-agents", scene_settings_agents),
+    ("settings-privacy", scene_settings_privacy),
     ("details", scene_details),
     ("preparing", scene_preparing),
 ];
@@ -1077,9 +1083,14 @@ fn scene_naming(s: &mut AppState) {
     s.naming = Some(app::NamingState { rows, reply: None });
 }
 
-fn scene_privacy(s: &mut AppState) {
+fn scene_settings_agents(s: &mut AppState) {
     scene_files(s);
-    s.privacy_open = true;
+    s.open_settings();
+}
+
+fn scene_settings_privacy(s: &mut AppState) {
+    scene_settings_agents(s);
+    s.set_settings_tab(app::SettingsTab::Privacy);
 }
 
 fn scene_preparing(s: &mut AppState) {

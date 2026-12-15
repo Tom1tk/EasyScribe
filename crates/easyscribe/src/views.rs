@@ -1,5 +1,5 @@
 //! The complete Rune view: Files, Record, activity/results, naming, details and
-//! the Privacy overlay. It is a pure function of [`AppState`].
+//! the Settings overlay. It is a pure function of [`AppState`].
 //!
 //! Layout follows `docs/rewrite/REFERENCE_UI.md`: 24 px gutter, 12 px card gap,
 //! white 14-radius cards, 18 px inner padding, feature colours per task.
@@ -86,8 +86,8 @@ pub fn view(s: &AppState, cx: &Cx<AppState>) -> El {
             )
             .child(mic_menu(s));
     }
-    if s.privacy_open {
-        root = root.child(privacy_overlay(s));
+    if s.settings_open {
+        root = root.child(crate::settings_view::settings_overlay(s));
     }
     root
 }
@@ -97,7 +97,7 @@ pub fn view(s: &AppState, cx: &Cx<AppState>) -> El {
 /// draw a slow-blink line over the field and leave Rune's own caret
 /// transparent there. The rect comes from the focused field, in window points.
 fn rename_caret(s: &AppState, cx: &Cx<AppState>) -> Option<El> {
-    if !s.rename_visible || s.privacy_open || s.mic_menu_open {
+    if !s.rename_visible || s.settings_open || s.mic_menu_open {
         return None;
     }
     let [x, y, w, h] = cx.caret("rename-input")?;
@@ -1803,7 +1803,7 @@ fn naming_panel(s: &AppState, naming: &NamingState) -> El {
 }
 
 // ---------------------------------------------------------------------------
-// Details, utility and privacy
+// Details and utility
 // ---------------------------------------------------------------------------
 
 fn utility_row(s: &AppState) -> El {
@@ -1834,15 +1834,15 @@ fn utility_row(s: &AppState) -> El {
         .child(
             button(
                 t,
-                "Privacy",
+                "Settings",
                 ButtonKind::Subtle,
-                80.0,
+                84.0,
                 30.0,
                 type_::SMALL,
                 true,
-                |s: &mut AppState| s.privacy_open = true,
+                |s: &mut AppState| s.open_settings(),
             )
-            .key("open-privacy"),
+            .key("open-settings"),
         )
 }
 
@@ -1876,126 +1876,6 @@ fn details_card(s: &AppState, grow: bool) -> El {
         140.0,
         true,
     ))
-}
-
-fn privacy_overlay(s: &AppState) -> El {
-    let t = &s.theme;
-    let logs = s.paths.logs_dir.display().to_string();
-    let recordings = s.paths.default_recordings_dir.display().to_string();
-
-    let mut rows = col().w_full().gap(10.0);
-    for (title, body) in [
-        (
-            "Transcripts",
-            "Next to each recording, or in the folder you choose.".to_owned(),
-        ),
-        (
-            "Recordings",
-            format!("{recordings}, or the folder you choose."),
-        ),
-        (
-            "Temporary audio",
-            "Deleted after each file, and again when EasyScribe closes.".to_owned(),
-        ),
-        (
-            "Technical logs",
-            format!(
-                "{logs}\nFile names and progress only, never the transcript text. Only the last 10 are kept."
-            ),
-        ),
-    ] {
-        rows = rows.child(
-            row()
-                .w_full()
-                .gap(16.0)
-                .items_start()
-                .child(
-                    text(title.to_owned())
-                        .font(type_::STRONG)
-                        .color(t.ink)
-                        .w(150.0),
-                )
-                .child(text(body).font(type_::BODY).color(t.muted).grow(1.0).wrap()),
-        );
-    }
-
-    let card_body = col()
-        .key("privacy-card")
-        .w(620.0)
-        .radius(metric::RADIUS_LG)
-        .fill(t.bg)
-        .border(1.0, t.border)
-        .shadow(18.0, 48.0, Color::BLACK.alpha(0.18))
-        .padding(24.0)
-        .pt(22.0)
-        .pb(22.0)
-        .gap(14.0)
-        .child(text("Your privacy").font(type_::PRIVACY_TITLE).color(t.ink))
-        .child(
-            col()
-                .w_full()
-                .radius(metric::RADIUS_MD)
-                .fill(t.green_soft)
-                .padding(10.0)
-                .px(12.0)
-                .child(
-                    text("EasyScribe works fully offline. It never connects to the internet,\nand it blocks any attempt to do so. Nothing is uploaded, shared\nor tracked. There are no accounts, analytics or update checks.")
-                        .font(type_::BODY)
-                        .color(t.green_ink)
-                        .wrap(),
-                ),
-        )
-        .child(text("Where your data is saved").font(type_::STRONG).color(t.ink))
-        .child(
-            col()
-                .w_full()
-                .radius(metric::RADIUS_LG)
-                .fill(t.surface)
-                .border(1.0, t.border)
-                .padding(16.0)
-                .child(rows),
-        )
-        .child(
-            text("To remove everything, delete the transcripts you made and the\nEasyScribe folder. Nothing is stored anywhere else.")
-                .font(type_::BODY)
-                .color(t.muted)
-                .wrap(),
-        )
-        .child(
-            row()
-                .w_full()
-                .justify_end()
-                .gap(8.0)
-                .pt(4.0)
-                .child(button(
-                    t,
-                    "Open logs folder",
-                    ButtonKind::Secondary,
-                    150.0,
-                    36.0,
-                    type_::SMALL,
-                    true,
-                    |s: &mut AppState| s.open_logs_folder(),
-                ))
-                .child(button(
-                    t,
-                    "Close",
-                    ButtonKind::Teal,
-                    100.0,
-                    36.0,
-                    type_::SMALL,
-                    true,
-                    |s: &mut AppState| s.privacy_open = false,
-                ).key("close-privacy")),
-        );
-
-    el().key("privacy-scrim")
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .fill(t.scrim)
-        .center()
-        .modal(true, |s: &mut AppState| s.privacy_open = false)
-        .on_press(|s: &mut AppState| s.privacy_open = false)
-        .child(col().on_press(|_: &mut AppState| {}).child(card_body))
 }
 
 #[allow(dead_code)]

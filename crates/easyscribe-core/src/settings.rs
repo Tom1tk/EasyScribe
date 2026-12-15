@@ -12,6 +12,7 @@ const RECORDINGS_DIR_KEY: &str = "recordings_dir";
 const SPEAKER_SPEED_KEY: &str = "speaker_speed_factor";
 const GPU_DEVICE_KEY: &str = "whisper_gpu_device";
 const GPU_DISABLED_KEY: &str = "whisper_gpu_disabled_for";
+const AGENT_ACCESS_KEY: &str = "agent_access_enabled";
 
 #[derive(Debug, Clone)]
 pub struct Settings {
@@ -113,6 +114,19 @@ impl Settings {
             GPU_DISABLED_KEY,
             identity.map(|v| Value::String(v.to_owned())),
         )
+    }
+
+    /// Whether the user lets AI agents use EasyScribe (`--mcp`). Off unless
+    /// the user turned it on in Settings; agents cannot change it.
+    pub fn load_agent_access(&self) -> bool {
+        self.data
+            .get(AGENT_ACCESS_KEY)
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    pub fn save_agent_access(&mut self, enabled: bool) -> Result<()> {
+        self.save(AGENT_ACCESS_KEY, Some(Value::Bool(enabled)))
     }
 
     fn save(&mut self, key: &str, value: Option<Value>) -> Result<()> {
@@ -234,6 +248,22 @@ mod tests {
         worker.save_speaker_speed(1.5).unwrap();
         stale.save_recordings_dir(None).unwrap();
         assert_eq!(Settings::load(&path).load_speaker_speed(), Some(1.5));
+    }
+
+    #[test]
+    fn agent_access_is_off_by_default_and_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        assert!(!Settings::load(&path).load_agent_access());
+        std::fs::write(&path, r#"{"agent_access_enabled": "yes"}"#).unwrap();
+        assert!(!Settings::load(&path).load_agent_access());
+        let mut s = Settings::load(&path);
+        s.save_agent_access(true).unwrap();
+        let mut other = Settings::load(&path);
+        other.save_speaker_speed(1.1).unwrap();
+        assert!(Settings::load(&path).load_agent_access());
+        s.save_agent_access(false).unwrap();
+        assert!(!Settings::load(&path).load_agent_access());
     }
 
     #[test]

@@ -61,15 +61,25 @@ impl log::Log for FileLogger {
 /// ignored so an early setup does not create a second log file. A failed setup
 /// leaves the flag clear so the caller can retry with the resolved paths.
 pub fn setup(logs_dir: &Path) -> Result<()> {
+    setup_with(logs_dir, !cfg!(windows))
+}
+
+/// Like [`setup`], but never mirrors to stdout. The agent server (`--mcp`)
+/// uses stdout for protocol messages only.
+pub fn setup_file_only(logs_dir: &Path) -> Result<()> {
+    setup_with(logs_dir, false)
+}
+
+fn setup_with(logs_dir: &Path, mirror_stdout: bool) -> Result<()> {
     if SETUP_DONE.load(Ordering::SeqCst) {
         return Ok(());
     }
-    setup_inner(logs_dir)?;
+    setup_inner(logs_dir, mirror_stdout)?;
     SETUP_DONE.store(true, Ordering::SeqCst);
     Ok(())
 }
 
-fn setup_inner(logs_dir: &Path) -> Result<()> {
+fn setup_inner(logs_dir: &Path, mirror_stdout: bool) -> Result<()> {
     std::fs::create_dir_all(logs_dir)?;
     rotate(logs_dir);
 
@@ -82,7 +92,7 @@ fn setup_inner(logs_dir: &Path) -> Result<()> {
 
     let logger = FileLogger {
         file: Mutex::new(file),
-        mirror_stdout: !cfg!(windows),
+        mirror_stdout,
     };
     // If another logger is already installed (tests, for example), keep it
     // rather than replacing it; the log file still exists for diagnostics.

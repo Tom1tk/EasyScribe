@@ -94,4 +94,26 @@ impl Status {
             Status::Failed => "Failed",
         }
     }
+
+    /// The plain-language title the window shows for this status. Agents
+    /// get the same words through `get_job`.
+    pub fn title(self) -> &'static str {
+        match self {
+            Status::Ready => "Ready",
+            Status::LoadingModel => "Getting ready",
+            Status::ExtractingAudio => "Reading the audio",
+            Status::Transcribing => "Transcribing",
+            Status::SlowFallback => "Transcribing (slow fallback)",
+            Status::IdentifyingSpeakers => "Finding the speakers",
+            Status::NamingSpeakers => "Waiting for speaker names",
+            Status::WritingTranscript => "Saving the transcript",
+            Status::Recording => "Recording",
+            Status::Finishing => "Finishing the last words",
+            Status::SavingRecording => "Saving the recording",
+            Status::Cancelling => "Stopping…",
+            Status::Done => "Done",
+            Status::Cancelled => "Stopped",
+            Status::Failed => "Something went wrong",
+        }
+    }
 }

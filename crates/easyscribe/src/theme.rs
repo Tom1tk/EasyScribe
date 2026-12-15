@@ -116,7 +116,7 @@ pub mod type_ {
         .lh(27.0)
         .family(Family::SystemMono);
     pub const NAMING_TITLE: TextStyle = TextStyle::new(18.0, 700.0).lh(24.0);
-    pub const PRIVACY_TITLE: TextStyle = TextStyle::new(18.0, 700.0).lh(24.0);
+    pub const DIALOG_TITLE: TextStyle = TextStyle::new(18.0, 700.0).lh(24.0);
 }
 
 pub mod metric {

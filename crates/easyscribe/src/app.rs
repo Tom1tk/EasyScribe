@@ -24,6 +24,18 @@ use crate::workers;
 pub const LISTENING: &str = "Listening. The words appear here as people speak.";
 pub const IDLE_LIVE: &str = "Select Start recording. The words appear here as people speak.";
 
+/// The two tabs of the Settings window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsTab {
+    Agents,
+    Privacy,
+}
+
+/// This program's own path, for the agent server command.
+fn agent_exe() -> PathBuf {
+    std::env::current_exe().unwrap_or_else(|_| PathBuf::from("EasyScribe.exe"))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Files,
@@ -165,53 +177,24 @@ impl Activity {
 
     pub fn apply_status(&mut self, status: Status, t: &Theme, running: bool) {
         self.status = status;
-        let (title, tone, bar, color) = match status {
-            Status::Ready => ("Ready", Tone::Muted, BarMode::Idle, t.teal),
-            Status::LoadingModel => ("Getting ready", Tone::Ink, BarMode::Busy, t.teal),
-            Status::ExtractingAudio => ("Reading the audio", Tone::Ink, BarMode::Busy, t.teal),
-            Status::Transcribing => ("Transcribing", Tone::Teal, BarMode::Determinate, t.teal),
-            Status::SlowFallback => (
-                "Transcribing (slow fallback)",
-                Tone::Amber,
-                BarMode::Determinate,
-                t.amber,
-            ),
-            Status::IdentifyingSpeakers => {
-                ("Finding the speakers", Tone::Amber, BarMode::Busy, t.amber)
-            }
-            Status::NamingSpeakers => (
-                "Waiting for speaker names",
-                Tone::Amber,
-                BarMode::Idle,
-                t.amber,
-            ),
-            Status::WritingTranscript => (
-                "Saving the transcript",
-                Tone::Teal,
-                BarMode::Determinate,
-                t.teal,
-            ),
-            Status::Recording => ("Recording", Tone::Coral, BarMode::Busy, t.coral),
-            Status::Finishing => (
-                "Finishing the last words",
-                Tone::Coral,
-                BarMode::Busy,
-                t.coral,
-            ),
-            Status::SavingRecording => {
-                ("Saving the recording", Tone::Coral, BarMode::Busy, t.coral)
-            }
-            Status::Cancelling => ("Stopping…", Tone::Muted, BarMode::Busy, t.faint),
-            Status::Done => ("Done", Tone::Green, BarMode::Idle, t.green),
-            Status::Cancelled => ("Stopped", Tone::Muted, BarMode::Idle, t.faint),
-            Status::Failed => (
-                "Something went wrong",
-                Tone::Crimson,
-                BarMode::Idle,
-                t.crimson,
-            ),
+        let (tone, bar, color) = match status {
+            Status::Ready => (Tone::Muted, BarMode::Idle, t.teal),
+            Status::LoadingModel => (Tone::Ink, BarMode::Busy, t.teal),
+            Status::ExtractingAudio => (Tone::Ink, BarMode::Busy, t.teal),
+            Status::Transcribing => (Tone::Teal, BarMode::Determinate, t.teal),
+            Status::SlowFallback => (Tone::Amber, BarMode::Determinate, t.amber),
+            Status::IdentifyingSpeakers => (Tone::Amber, BarMode::Busy, t.amber),
+            Status::NamingSpeakers => (Tone::Amber, BarMode::Idle, t.amber),
+            Status::WritingTranscript => (Tone::Teal, BarMode::Determinate, t.teal),
+            Status::Recording => (Tone::Coral, BarMode::Busy, t.coral),
+            Status::Finishing => (Tone::Coral, BarMode::Busy, t.coral),
+            Status::SavingRecording => (Tone::Coral, BarMode::Busy, t.coral),
+            Status::Cancelling => (Tone::Muted, BarMode::Busy, t.faint),
+            Status::Done => (Tone::Green, BarMode::Idle, t.green),
+            Status::Cancelled => (Tone::Muted, BarMode::Idle, t.faint),
+            Status::Failed => (Tone::Crimson, BarMode::Idle, t.crimson),
         };
-        self.title = title.into();
+        self.title = status.title().into();
         self.tone = tone;
         self.bar = bar;
         self.bar_color = color;
@@ -351,7 +334,14 @@ pub struct AppState {
     pub activity: Option<Activity>,
     pub log: Vec<String>,
     pub details_open: bool,
-    pub privacy_open: bool,
+    pub settings_open: bool,
+    pub settings_tab: SettingsTab,
+    /// "Copy setup" shows "Copied" until the tab or the window changes.
+    pub settings_copied: bool,
+    /// A failed save of the agent access setting.
+    pub settings_note: Option<String>,
+    /// Agent access as last read from or saved to settings.json.
+    pub agent_access: bool,
 
     pub last_output_folder: Option<PathBuf>,
     pub last_transcript: Option<PathBuf>,
@@ -439,7 +429,11 @@ impl AppState {
             activity: None,
             log: Vec::new(),
             details_open: false,
-            privacy_open: false,
+            settings_open: false,
+            settings_tab: SettingsTab::Agents,
+            settings_copied: false,
+            settings_note: None,
+            agent_access: false,
             last_output_folder: None,
             last_transcript: None,
             last_recording: None,
@@ -1729,13 +1723,68 @@ impl AppState {
         self.rename_note_tone.color(&self.theme)
     }
 
-    /// Escape closes the Privacy overlay; every other key goes to the focus system.
+    /// Escape closes the Settings window; every other key goes to the focus system.
     pub fn handle_key(&mut self, key: &rune::KeyEvent) -> bool {
-        if key.key == rune::Key::Escape && self.privacy_open {
-            self.privacy_open = false;
+        if key.key == rune::Key::Escape && self.settings_open {
+            self.close_settings();
             return true;
         }
         false
+    }
+
+    /// Open Settings on the AI agents tab, with agent access read from disk
+    /// (an agent cannot change it, but another window could have).
+    pub fn open_settings(&mut self) {
+        self.agent_access = Settings::load(self.paths.settings_file.clone()).load_agent_access();
+        self.settings_open = true;
+        self.settings_tab = SettingsTab::Agents;
+        self.settings_copied = false;
+        self.settings_note = None;
+    }
+
+    pub fn close_settings(&mut self) {
+        self.settings_open = false;
+        self.settings_copied = false;
+        self.settings_note = None;
+    }
+
+    pub fn set_settings_tab(&mut self, tab: SettingsTab) {
+        self.settings_tab = tab;
+        self.settings_copied = false;
+    }
+
+    /// Save the flipped agent access. On failure the old value stays.
+    pub fn toggle_agent_access(&mut self) {
+        let enabled = !self.agent_access;
+        match self.settings.save_agent_access(enabled) {
+            Ok(()) => {
+                self.agent_access = enabled;
+                self.settings_note = None;
+                log::info!("Agent access turned {}", if enabled { "on" } else { "off" });
+            }
+            Err(error) => {
+                log::error!("Could not save agent access: {error}");
+                self.settings_note = Some(format!("Could not save this setting: {error}"));
+            }
+        }
+    }
+
+    /// The command an AI app runs to start the agent server.
+    pub fn agent_command(&self) -> String {
+        format!("\"{}\" --mcp", agent_exe().display())
+    }
+
+    /// The MCP config block that "Copy setup" puts on the clipboard.
+    pub fn agent_config(&self) -> String {
+        let config = serde_json::json!({
+            "mcpServers": {
+                "easyscribe": {
+                    "command": agent_exe().display().to_string(),
+                    "args": ["--mcp"],
+                }
+            }
+        });
+        serde_json::to_string_pretty(&config).unwrap_or_default()
     }
 
     pub fn wake(&self) {
@@ -2082,16 +2131,54 @@ mod tests {
     }
 
     #[test]
-    fn escape_closes_only_the_privacy_overlay() {
+    fn agent_access_toggle_is_saved_and_read_back() {
+        let mut state = test_state();
+        state.open_settings();
+        assert!(!state.agent_access);
+        state.toggle_agent_access();
+        assert!(state.agent_access);
+        assert!(state.settings_note.is_none());
+        state.close_settings();
+        state.agent_access = false;
+        state.open_settings();
+        assert!(state.agent_access);
+        assert_eq!(state.settings_tab, SettingsTab::Agents);
+    }
+
+    #[test]
+    fn a_failed_save_keeps_agent_access_off_and_says_why() {
+        let mut state = test_state();
+        let dir = tempfile::tempdir().unwrap();
+        // A folder where the settings file should be: the save cannot replace it.
+        state.settings = Settings::load(dir.path().to_path_buf());
+        state.open_settings();
+        state.toggle_agent_access();
+        assert!(!state.agent_access);
+        let note = state.settings_note.clone().unwrap_or_default();
+        assert!(note.starts_with("Could not save this setting: "), "{note}");
+    }
+
+    #[test]
+    fn copy_setup_names_this_program_with_the_mcp_flag() {
+        let state = test_state();
+        let config: serde_json::Value = serde_json::from_str(&state.agent_config()).unwrap();
+        let server = &config["mcpServers"]["easyscribe"];
+        assert_eq!(server["args"], serde_json::json!(["--mcp"]));
+        assert_eq!(server["command"], agent_exe().display().to_string());
+        assert!(state.agent_command().ends_with("\" --mcp"));
+    }
+
+    #[test]
+    fn escape_closes_only_the_settings_window() {
         let mut state = test_state();
         let escape = rune::KeyEvent {
             key: rune::Key::Escape,
             mods: rune::Mods::default(),
         };
         assert!(!state.handle_key(&escape));
-        state.privacy_open = true;
+        state.open_settings();
         assert!(state.handle_key(&escape));
-        assert!(!state.privacy_open);
+        assert!(!state.settings_open);
     }
 
     #[test]
