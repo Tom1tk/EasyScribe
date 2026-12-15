@@ -189,10 +189,12 @@ jobs:
           }
           if ($LASTEXITCODE -ne 0) { throw "Could not create the draft release" }
 
+      # Rust is pinned (here and in rune.yml): a new stable empties every Rust
+      # cache and forces a full cold build of every dependency.
       - name: Set up the MSVC toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: stable-x86_64-pc-windows-msvc
+          toolchain: 1.100.1-x86_64-pc-windows-msvc
 
       - name: Put MSVC tools on PATH
         uses: ilammy/msvc-dev-cmd@v1
@@ -497,6 +499,7 @@ jobs:
       # feature. Linux CI runs the test suite; this job validates the Windows
       # static link and packaging.
       - name: Build the app and packer
+        id: build
         shell: pwsh
         run: |
           # Reuse the cached whisper.cpp/sherpa-onnx CMake outputs. The
@@ -678,17 +681,6 @@ jobs:
           gh release upload $env:TAG "dist\EasyScribe-update-$env:TAG.exe" "dist\EasyScribe-update-$env:TAG.exe.sha256" --clobber -R $env:GITHUB_REPOSITORY
           if ($LASTEXITCODE -ne 0) { throw "Could not attach the update exe" }
 
-      - name: Save the Rust build
-        if: steps.rust-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: rune-release-rust-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock') }}-v1
-
       # Control measurement for finding 1: the same model and speech clip,
       # same 4 threads and beam size, on the same runner, with the independent
       # whisper-cli binary and no GPU. If this is also slow, the runner is the
@@ -841,3 +833,16 @@ jobs:
             --clobber -R $env:GITHUB_REPOSITORY
           if ($LASTEXITCODE -ne 0) { throw "Could not attach the full exe to the release" }
 
+      - name: Save the Rust build
+        # Last, so it never delays the update exe, and run whatever happened
+        # after the build (a failed selftest or a cancel), so a good build is
+        # never thrown away.
+        if: always() && steps.build.outcome == 'success' && steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: rune-release-rust-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock') }}-v1
