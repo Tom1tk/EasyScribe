@@ -1,12 +1,12 @@
 name: Rune Windows Release
 
 # Builds the single-file Rust/Rune EasyScribe.exe and creates it as a draft
-# pre-release. The draft is created first, the small update exe is attached
+# release. The draft is created first, the small update exe is attached
 # as soon as it is packed, and the full exe once it has passed
 # its checks and the selftest (which also runs the update on top of it).
 # Manual dispatch only. After the checks, publish the draft with
-# `gh release edit --draft=false`; `prerelease: true` keeps it out of `Latest`
-# until it is explicitly promoted.
+# `gh release edit --draft=false --latest`. A tag with a suffix (v4.0.4-rc.1)
+# is made a pre-release instead, which keeps it out of `Latest`.
 on:
   workflow_dispatch:
     inputs:
@@ -74,25 +74,26 @@ jobs:
           if ($env:TAG -notmatch '^v[0-9A-Za-z._-]+$') {
             throw "The tag contains unsupported characters; use v4.0.3 or v4.0.3-rc.1; got '$env:TAG'."
           }
-          Write-Host "Building pre-release $env:TAG"
+          Write-Host "Building release $env:TAG"
           Add-Content $env:GITHUB_ENV "APP_VERSION=$version"
 
       # Created first, while the build commit is still the branch tip: GitHub
       # answers 403 when GITHUB_TOKEN creates a release whose target is a
       # commit that is no longer a branch tip (a push during the build moved
       # it). The update exe and the full exe are attached later. A rerun for
-      # the same tag updates the existing draft.
-      - name: Create the draft pre-release
+      # the same tag updates the existing draft; a published tag is refused.
+      - name: Create the draft release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TITLE: "EasyScribe ${{ inputs.tag }} — Rust/Rune preview"
+          TITLE: "EasyScribe ${{ inputs.tag }}"
           SHA: ${{ steps.revision.outputs.sha }}
           NOTES: |
-            ## EasyScribe ${{ inputs.tag }} — Rust/Rune preview
+            ## EasyScribe ${{ inputs.tag }}
 
-            A feature-parity rebuild of EasyScribe 3.2.3 in Rust with the Rune UI.
-            This is a **pre-release for testing**, not the stable Python release.
+            EasyScribe 4 is a rebuild of EasyScribe in Rust with a new interface.
+            It does everything EasyScribe 3.2.3 does, from a single file.
+            EasyScribe 3.2.3 stays available on its own release page.
 
             ### What's new in v4.0.3
             - **A small update exe.** If EasyScribe 4 is already on your PC,
@@ -121,11 +122,9 @@ jobs:
               start, Show details says why.
             - Faster startup: old versions are cleaned up in the background,
               and the download is checked while it unpacks.
-            - Includes everything in v4.0.2 (repetition repair, faster Find
-              speakers, streaming speech gate, cleaner microphone audio,
-              visible slow-engine reason) and v4.0.1 (Pause and Resume, the
-              blinking caret, the logo in the title bar). This build replaces
-              the v4.0.2 preview; do not use both.
+            - Also new since 3.2.3: **Pause** and **Resume** during a recording
+              (the timer stops while paused), and the EasyScribe logo in the
+              title bar.
 
             **Which file?**
             - **Already have EasyScribe 4 on this PC?** Download the small
@@ -133,9 +132,8 @@ jobs:
               reuses the speech models and ffmpeg from your earlier version
               (each file is checked by its SHA-256 first), so the download is
               much smaller and it takes almost no extra disk space.
-            - **New install, or the update says files are missing?** Download
-              the full `EasyScribe-${{ inputs.tag }}.exe`. It is attached a few
-              minutes after the update, once its checks have passed.
+            - **Coming from EasyScribe 3, new to EasyScribe, or the update says
+              files are missing?** Download the full `EasyScribe-${{ inputs.tag }}.exe`.
 
             Either file is the whole app: double-click it. The first launch
             unpacks into `%LOCALAPPDATA%\EasyScribe\runtime`; later launches
@@ -154,17 +152,8 @@ jobs:
             **Requirements:** 64-bit Windows 10 or 11 on an x86-64 CPU with
             **AVX2, FMA, F16C and BMI2**. File transcription uses the bundled
             whisper.cpp Vulkan build when a GPU driver is available, and retries
-            on the CPU automatically when it is not. The CPU path is slower than
-            the Python release's GPU path but produces the same transcript.
-
-            ### What to test
-            - Transcribe audio/video files, including drag and drop and Stop.
-            - Record with **Best quality transcript after recording** and **Show words as I speak**.
-            - **Pause** and **Resume** during a recording; the timer stops while paused.
-            - The EasyScribe icon in the title bar and on the taskbar.
-            - The blinking caret in the rename box.
-            - Find speakers, name them, and rename recordings/transcripts.
-            - Privacy, Show details, changing folders, and small-window layouts.
+            on the CPU automatically when it is not. The CPU is slower but
+            produces the same transcript.
 
             ### Notes
             - Windows may show SmartScreen because the exe is unsigned. Choose
@@ -179,12 +168,18 @@ jobs:
             Windows build: ${{ steps.revision.outputs.sha }}
         run: |
           $env:NOTES | Set-Content -Encoding utf8 release-notes.md
-          gh release view $env:TAG -R $env:GITHUB_REPOSITORY --json isDraft 2>$null | Out-Null
+          # Only a suffixed tag (v4.0.4-rc.1) is a pre-release.
+          $pre = if ($env:TAG.Contains("-")) { "--prerelease" } else { "--prerelease=false" }
+          $existing = gh release view $env:TAG -R $env:GITHUB_REPOSITORY --json isDraft 2>$null
           if ($LASTEXITCODE -eq 0) {
-            gh release edit $env:TAG -R $env:GITHUB_REPOSITORY --title $env:TITLE --notes-file release-notes.md --draft --prerelease
+            # Never pull a published release back to a draft.
+            if (-not ($existing | ConvertFrom-Json).isDraft) {
+              throw "$env:TAG is already published. Bump the version and use a new tag."
+            }
+            gh release edit $env:TAG -R $env:GITHUB_REPOSITORY --title $env:TITLE --notes-file release-notes.md --draft $pre
             if ($LASTEXITCODE -ne 0) { throw "Could not update the existing draft release" }
           } else {
-            gh release create $env:TAG -R $env:GITHUB_REPOSITORY --draft --prerelease `
+            gh release create $env:TAG -R $env:GITHUB_REPOSITORY --draft $pre `
               --target $env:SHA --title $env:TITLE --notes-file release-notes.md
           }
           if ($LASTEXITCODE -ne 0) { throw "Could not create the draft release" }
