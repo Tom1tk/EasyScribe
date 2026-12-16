@@ -103,6 +103,10 @@ jobs:
               information and a switch for the **offline agent server**, which
               lets AI agents on this PC transcribe files with the same options
               and logs as the app (MCP over local stdio; nothing goes online).
+            - **A fixed path for AI apps.** Settings gives your AI app
+              `%LOCALAPPDATA%\EasyScribe\agent\EasyScribe.exe`, a path that
+              stays the same when you update or move EasyScribe. Restart your
+              AI app after you update.
             - **Startup and selftest diagnostics are reliable.** Cold and update
               launches now log the splash, path and prepare timings, and
               `--selftest` keeps every step in `logs\selftest.txt` instead of
