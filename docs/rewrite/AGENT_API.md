@@ -152,8 +152,21 @@ Checks on `transcribe_file`:
 4. **Connect an AI app** (`STRONG`), followed by a muted line: "Add
    EasyScribe as an MCP server in your AI app, with this command:"
 5. A box (surface fill, border, `RADIUS_MD`, padding 12) holding the command
-   in `MONO`: `"<this exe's path>" --mcp`. It is selectable. Below it, muted
-   `SMALL` text: "If you move EasyScribe, update the path in your AI app."
+   in `MONO`: `"<agent copy>" --mcp`. It is selectable. Below it, muted
+   `SMALL` text: "This path stays the same when you update or move
+   EasyScribe." Without an agent copy (a development build, or a copy that
+   could not be made) the box names this exe instead, and the text reads
+   "If you move EasyScribe, update the path in your AI app."
+
+   The agent copy is `%LOCALAPPDATA%\EasyScribe\agent\EasyScribe.exe` (or
+   `agent\` in the portable data folder): the exe's program code without the
+   payload, about 40 MB, and a `runtime.json` naming the runtime to use
+   (`easyscribe-core/src/agent_copy.rs`). The downloaded exe has the version
+   in its name, so its path changes with every update. With agent access on,
+   each launch refreshes the copy, and turning access on makes it. A copy an
+   AI app is still running is renamed aside, not overwritten. The copy finds
+   its data root from its own folder; if the runtime it names has been
+   removed, the agent is told to open EasyScribe once.
 6. Buttons, right-aligned, below the scrolling content:
    - **Copy setup** (`Secondary`, 150×36). It copies the JSON config block
      (`mcpServers.easyscribe.command` / `args`) through `Tx::copy` and shows
