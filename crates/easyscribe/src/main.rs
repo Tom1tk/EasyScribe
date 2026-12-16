@@ -143,6 +143,7 @@ fn main() {
     }
 
     let cleanup_data = paths.data_dir.clone();
+    let cleanup_paths = paths.clone();
     let cleanup_base = paths.base_dir.clone();
     let _ = PATHS.set(paths);
     FIRST_RUN.store(first_run, Ordering::Relaxed);
@@ -177,6 +178,7 @@ fn main() {
             if !first_run {
                 CLEANUP.call_once(|| {
                     payload::spawn_cleanup(cleanup_data.clone(), cleanup_base.clone());
+                    app::spawn_agent_copy(&cleanup_paths);
                 });
             }
         })

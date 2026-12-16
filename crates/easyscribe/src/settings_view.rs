@@ -202,9 +202,13 @@ fn agents_tab(s: &AppState) -> El {
                     ),
             )
             .child(
-                text("If you move EasyScribe, update the path in your AI app.")
-                    .font(type_::SMALL)
-                    .color(t.muted),
+                text(if s.agent_copy.is_some() {
+                    "This path stays the same when you update or move EasyScribe."
+                } else {
+                    "If you move EasyScribe, update the path in your AI app."
+                })
+                .font(type_::SMALL)
+                .color(t.muted),
             ),
     )
 }

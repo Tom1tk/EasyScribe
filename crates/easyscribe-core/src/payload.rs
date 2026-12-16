@@ -268,6 +268,13 @@ fn prepare_with_progress_inner<F: FnMut(&str, f32)>(mut progress: F) -> Result<P
     }
     let exe = std::env::current_exe().map_err(Error::Io)?;
     let Some(footer) = read_footer(&exe)? else {
+        // The copy AI apps run (`agent_copy`) has no payload of its own.
+        if let Some(runtime_dir) = crate::agent_copy::linked_runtime(&exe)? {
+            return Ok(Prepared {
+                runtime_dir,
+                data_dir,
+            });
+        }
         if cfg!(debug_assertions) {
             // Development checkout: models/assets live beside the Cargo project.
             return Ok(Prepared {
@@ -322,10 +329,16 @@ pub fn data_root_before_prepare() -> PathBuf {
 }
 
 /// `%LOCALAPPDATA%\EasyScribe`, or a portable `EasyScribe-data` folder when
-/// an `EasyScribe.portable` marker sits next to the exe.
+/// an `EasyScribe.portable` marker sits next to the exe. The copy AI apps run
+/// lives inside its data root (`agent_copy`).
 pub fn data_root() -> PathBuf {
     if let Some(dir) = std::env::var_os("EASYSCRIBE_DATA_DIR") {
         return crate::config::resolve_env_path(dir);
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(root) = crate::agent_copy::data_root_of(&exe)
+    {
+        return root;
     }
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
@@ -411,7 +424,7 @@ fn cache_complete(runtime: &Path, footer: &Footer) -> bool {
 /// The files every shipped runtime must contain. Used both for a cache hit and
 /// for a freshly extracted staging tree, so an incomplete archive is never
 /// marked complete and re-extracted forever.
-fn required_files_present(runtime: &Path) -> bool {
+pub(crate) fn required_files_present(runtime: &Path) -> bool {
     let required = [
         "manifest.json",
         "models/silero_vad.onnx",
@@ -1255,7 +1268,7 @@ fn sha256_file_bytes(path: &Path) -> Result<[u8; 32]> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1510,7 +1523,7 @@ mod tests {
 
     /// A payload folder with every required runtime file. `build` changes
     /// the bytes of the files CI builds, as a new release would.
-    fn write_payload(root: &Path, build: &str) -> PathBuf {
+    pub(crate) fn write_payload(root: &Path, build: &str) -> PathBuf {
         let payload = root.join(format!("payload-{build}"));
         for rel in RUNTIME_FILES {
             let path = payload.join(rel);
@@ -1526,7 +1539,7 @@ mod tests {
     }
 
     /// Pack `payload` and unpack it into `runtime_root` the way a launch does.
-    fn pack_and_unpack(
+    pub(crate) fn pack_and_unpack(
         root: &Path,
         runtime_root: &Path,
         payload: &Path,

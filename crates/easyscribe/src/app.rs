@@ -12,8 +12,9 @@ use std::time::Duration;
 
 use easyscribe_core::diarizer::{DiarizationEngine, SpeakerNaming, SpeakerPreview};
 use easyscribe_core::{
-    CancelToken, Error, Paths, PauseToken, Reporter, Segment, Status, TranscriptionEngine, audio,
-    ffmpeg, logger, mic, outputs, payload, recovery, rename, settings::Settings, transcriber,
+    CancelToken, Error, Paths, PauseToken, Reporter, Segment, Status, TranscriptionEngine,
+    agent_copy, audio, ffmpeg, logger, mic, outputs, payload, recovery, rename, settings::Settings,
+    transcriber,
 };
 use rune::{TextEdit, Waker};
 
@@ -31,9 +32,33 @@ pub enum SettingsTab {
     Privacy,
 }
 
-/// This program's own path, for the agent server command.
-fn agent_exe() -> PathBuf {
+/// This program's own path: the agent server command when there is no
+/// agent copy (a development build, or a copy that could not be made).
+fn this_exe() -> PathBuf {
     std::env::current_exe().unwrap_or_else(|_| PathBuf::from("EasyScribe.exe"))
+}
+
+/// With agent access on, bring the agent copy (`agent_copy`) up to date on
+/// a background thread, so an AI app's setup keeps working after an update.
+pub fn spawn_agent_copy(paths: &Paths) {
+    if !Settings::load(paths.settings_file.clone()).load_agent_access() {
+        return;
+    }
+    let data_dir = paths.data_dir.clone();
+    let runtime_dir = paths.base_dir.clone();
+    let _ = std::thread::Builder::new()
+        .name("AgentCopy".into())
+        .spawn(move || refresh_agent_copy(&data_dir, &runtime_dir));
+}
+
+fn refresh_agent_copy(data_dir: &Path, runtime_dir: &Path) -> Option<PathBuf> {
+    match agent_copy::refresh(data_dir, runtime_dir) {
+        Ok(copy) => copy,
+        Err(error) => {
+            log::warn!("Could not update the copy of EasyScribe for AI apps: {error}");
+            None
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -342,6 +367,8 @@ pub struct AppState {
     pub settings_note: Option<String>,
     /// Agent access as last read from or saved to settings.json.
     pub agent_access: bool,
+    /// The agent copy AI apps should run, when it is current.
+    pub agent_copy: Option<PathBuf>,
 
     pub last_output_folder: Option<PathBuf>,
     pub last_transcript: Option<PathBuf>,
@@ -434,6 +461,7 @@ impl AppState {
             settings_copied: false,
             settings_note: None,
             agent_access: false,
+            agent_copy: None,
             last_output_folder: None,
             last_transcript: None,
             last_recording: None,
@@ -526,6 +554,7 @@ impl AppState {
         );
         startup(&paths);
         payload::spawn_cleanup(paths.data_dir.clone(), paths.base_dir.clone());
+        spawn_agent_copy(&paths);
         log::info!(
             "startup: prepared in {:.3}s",
             payload::last_prepare_seconds()
@@ -1736,6 +1765,7 @@ impl AppState {
     /// (an agent cannot change it, but another window could have).
     pub fn open_settings(&mut self) {
         self.agent_access = Settings::load(self.paths.settings_file.clone()).load_agent_access();
+        self.agent_copy = agent_copy::current(&self.paths.data_dir, &self.paths.base_dir);
         self.settings_open = true;
         self.settings_tab = SettingsTab::Agents;
         self.settings_copied = false;
@@ -1761,6 +1791,10 @@ impl AppState {
                 self.agent_access = enabled;
                 self.settings_note = None;
                 log::info!("Agent access turned {}", if enabled { "on" } else { "off" });
+                if enabled {
+                    self.agent_copy =
+                        refresh_agent_copy(&self.paths.data_dir, &self.paths.base_dir);
+                }
             }
             Err(error) => {
                 log::error!("Could not save agent access: {error}");
@@ -1769,9 +1803,15 @@ impl AppState {
         }
     }
 
+    /// The exe an AI app runs: the agent copy, whose path stays the same
+    /// across updates, or else this program.
+    pub fn agent_exe(&self) -> PathBuf {
+        self.agent_copy.clone().unwrap_or_else(this_exe)
+    }
+
     /// The command an AI app runs to start the agent server.
     pub fn agent_command(&self) -> String {
-        format!("\"{}\" --mcp", agent_exe().display())
+        format!("\"{}\" --mcp", self.agent_exe().display())
     }
 
     /// The MCP config block that "Copy setup" puts on the clipboard.
@@ -1779,7 +1819,7 @@ impl AppState {
         let config = serde_json::json!({
             "mcpServers": {
                 "easyscribe": {
-                    "command": agent_exe().display().to_string(),
+                    "command": self.agent_exe().display().to_string(),
                     "args": ["--mcp"],
                 }
             }
@@ -2164,7 +2204,7 @@ mod tests {
         let config: serde_json::Value = serde_json::from_str(&state.agent_config()).unwrap();
         let server = &config["mcpServers"]["easyscribe"];
         assert_eq!(server["args"], serde_json::json!(["--mcp"]));
-        assert_eq!(server["command"], agent_exe().display().to_string());
+        assert_eq!(server["command"], this_exe().display().to_string());
         assert!(state.agent_command().ends_with("\" --mcp"));
     }
 

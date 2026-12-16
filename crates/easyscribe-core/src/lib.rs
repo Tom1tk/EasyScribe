@@ -3,6 +3,7 @@
 //! The UI crate owns no domain logic. Everything here is testable headlessly.
 
 pub mod agent;
+pub mod agent_copy;
 pub mod audio;
 pub mod config;
 pub mod diarizer;
