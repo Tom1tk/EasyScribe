@@ -8,7 +8,7 @@ use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use easyscribe_core::diarizer::SpeakerNaming;
-use easyscribe_core::live::{LiveEvent, LiveTranscriber};
+use easyscribe_core::live::{self, LiveEvent};
 use easyscribe_core::mic::MicRecorder;
 use easyscribe_core::{
     CancelToken, Error, Paths, PauseToken, Reporter, Segment, TranscriptionEngine, audio, ffmpeg,
@@ -274,7 +274,6 @@ pub fn spawn_batch(
 
 pub fn spawn_recording(
     paths: Paths,
-    engine: Arc<TranscriptionEngine>,
     request: RecordRequest,
     stop: CancelToken,
     tx: Sender<Event>,
@@ -288,20 +287,23 @@ pub fn spawn_recording(
         .spawn(move || {
             let mut recorder = MicRecorder::new();
             let live_mode = request.mode == RecordMode::Live;
+            let mut live_models = None;
             if live_mode {
                 reporter.status(easyscribe_core::Status::LoadingModel);
-                if let Err(error) = engine.ensure_loaded(reporter.as_ref()) {
-                    let model_error = matches!(error, Error::ModelNotFound(_));
-                    finish_error(
-                        &tx,
-                        &waker,
-                        format!(
-                            "A program file is missing. Please download EasyScribe again.\n{error}"
-                        ),
-                        false,
-                        model_error,
-                    );
-                    return;
+                match live::load_models(&paths) {
+                    Ok(models) => live_models = Some(models),
+                    Err(error) => {
+                        finish_error(
+                            &tx,
+                            &waker,
+                            format!(
+                                "A program file is missing or damaged. Please download EasyScribe again.\n{error}"
+                            ),
+                            false,
+                            true,
+                        );
+                        return;
+                    }
                 }
             }
 
@@ -348,40 +350,38 @@ pub fn spawn_recording(
                 "[Record] Starting recording (best quality transcript after the stop)…"
             });
 
-            let mut live = LiveTranscriber::new();
-            let mut live_rx = None;
+            let mut live = None;
             let live_cancel = CancelToken::new();
             let mut lines: Vec<String> = Vec::new();
-            if live_mode
-                && let Some(queue) = recorder.vad_queue() {
-                    let (live_tx, rx) = std::sync::mpsc::channel();
-                    match live.start(engine.clone(), queue, live_cancel.clone(), live_tx) {
-                        Ok(()) => {
-                            live_rx = Some(rx);
-                            reporter.log("[Record] Listening. Select Stop recording when done");
-                        }
-                        Err(error) => {
-                            reporter.log(&format!("[Error] Live transcription failed: {error}"));
-                        }
+            if let (Some(models), Some(queue)) = (live_models, recorder.vad_queue()) {
+                let (live_tx, rx) = std::sync::mpsc::channel();
+                match live::start(models, queue.clone(), live_cancel.clone(), live_tx) {
+                    Ok(thread) => {
+                        live = Some((thread, rx, queue));
+                        reporter.log("[Record] Listening. Select Stop recording when done");
+                    }
+                    Err(error) => {
+                        reporter.log(&format!("[Error] Live transcription failed: {error}"));
                     }
                 }
+            }
+            let show = |event: LiveEvent, lines: &mut Vec<String>| {
+                if let LiveEvent::Text(text) = &event {
+                    lines.push(text.clone());
+                }
+                let _ = tx.send(Event::Live(event));
+            };
+            let mut overflowed = false;
 
             let mut last_level = Instant::now();
             while !stop.is_cancelled() {
-                if let Some(rx) = &live_rx {
-                    while let Ok(event) = rx.try_recv() {
-                        match event {
-                            LiveEvent::Text(text) => {
-                                lines.push(text.clone());
-                                let _ = tx.send(Event::LiveText(text));
-                            }
-                            LiveEvent::Overflow => {
-                                let _ = tx.send(Event::LiveOverflow);
-                            }
-                            LiveEvent::Error(error) => {
-                                reporter.log(&format!("[Error] Live transcription: {error}"));
-                            }
-                        }
+                if let Some((_, rx, queue)) = &live {
+                    for event in rx.try_iter() {
+                        show(event, &mut lines);
+                    }
+                    if queue.dropped() && !overflowed {
+                        overflowed = true;
+                        let _ = tx.send(Event::LiveOverflow);
                     }
                 }
                 if last_level.elapsed() >= Duration::from_millis(100) {
@@ -402,13 +402,12 @@ pub fn spawn_recording(
             if live_mode {
                 reporter.status(easyscribe_core::Status::Finishing);
                 live_cancel.cancel();
-                live.stop();
-                if let Some(rx) = live_rx {
-                    while let Ok(event) = rx.try_recv() {
-                        if let LiveEvent::Text(text) = event {
-                            lines.push(text.clone());
-                            let _ = tx.send(Event::LiveText(text));
-                        }
+                if let Some((thread, rx, _)) = live {
+                    if thread.join().is_err() {
+                        reporter.log("[Error] The live transcript stopped early. The full recording is saved");
+                    }
+                    for event in rx.try_iter() {
+                        show(event, &mut lines);
                     }
                 }
             }

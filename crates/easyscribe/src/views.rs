@@ -1313,7 +1313,13 @@ fn record_controls(s: &AppState) -> El {
 
 fn live_card(s: &AppState) -> El {
     let t = &s.theme;
-    let color = if s.live_has_text { t.ink } else { t.muted };
+    let has_words = s.live_has_text || !s.live_open.is_empty();
+    let color = if has_words { t.ink } else { t.muted };
+    let words = match (s.live_has_text, s.live_open.is_empty()) {
+        (_, true) => s.live_text.clone(),
+        (true, false) => format!("{}\n{}", s.live_text, s.live_open),
+        (false, false) => s.live_open.clone(),
+    };
     col()
         .key("live-card")
         .w_full()
@@ -1331,7 +1337,7 @@ fn live_card(s: &AppState) -> El {
         .child(text("Live transcript").font(type_::TITLE).color(t.ink))
         .child(read_text(
             "live-text",
-            s.live_text.clone(),
+            words,
             type_::BODY,
             color,
             t.surface_alt,

@@ -27,6 +27,7 @@ zip = { workspace = true }
 cpal = { workspace = true }
 rodio = { workspace = true }
 sherpa-rs = { workspace = true, features = ["sys"] }
+tinyasr = { workspace = true }
 whisper-rs = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]

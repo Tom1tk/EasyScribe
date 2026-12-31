@@ -11,6 +11,7 @@ use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::time::Duration;
 
 use easyscribe_core::diarizer::{DiarizationEngine, SpeakerNaming, SpeakerPreview};
+use easyscribe_core::live::LiveEvent;
 use easyscribe_core::{
     CancelToken, Error, Paths, PauseToken, Reporter, Segment, Status, TranscriptionEngine,
     agent_copy, audio, ffmpeg, logger, mic, outputs, payload, recovery, rename, settings::Settings,
@@ -306,7 +307,7 @@ pub enum Event {
     RecordStarted,
     RecordTick { seconds: f64, level: f32 },
     RecordDone(workers::RecordDone),
-    LiveText(String),
+    Live(LiveEvent),
     LiveOverflow,
     AskNames(SpeakerPreview, SyncSender<NamingReply>),
     FindDone(workers::FindDone),
@@ -354,6 +355,8 @@ pub struct AppState {
     pub record_paused: bool,
     pub record_pause: Option<PauseToken>,
     pub live_text: String,
+    /// Words that may still change, shown after `live_text`, never saved.
+    pub live_open: String,
     pub live_has_text: bool,
 
     pub activity: Option<Activity>,
@@ -452,6 +455,7 @@ impl AppState {
             record_paused: false,
             record_pause: None,
             live_text: IDLE_LIVE.into(),
+            live_open: String::new(),
             live_has_text: false,
             activity: None,
             log: Vec::new(),
@@ -700,8 +704,10 @@ impl AppState {
                 self.level = level;
             }
             Event::RecordDone(done) => self.finish_recording(done),
-            Event::LiveText(text) => {
-                self.push_log(text.trim().to_owned());
+            Event::Live(LiveEvent::Open(words)) => self.live_open = words,
+            Event::Live(LiveEvent::Text(text)) => {
+                self.live_open.clear();
+                self.push_log(text.clone());
                 if !self.live_has_text {
                     self.live_has_text = true;
                     self.live_text.clear();
@@ -709,7 +715,7 @@ impl AppState {
                 if !self.live_text.is_empty() {
                     self.live_text.push('\n');
                 }
-                self.live_text.push_str(text.trim());
+                self.live_text.push_str(&text);
             }
             Event::LiveOverflow => {
                 self.push_log("[Warning] transcription falling behind. Some audio was skipped in the live view; the full recording is still saved".into());
@@ -876,6 +882,7 @@ impl AppState {
             pause.resume();
         }
         self.level = 0.0;
+        self.live_open.clear();
         let mut activity = self.activity.take().unwrap_or_else(|| Activity::new(&t));
         activity.stop_visible = false;
         activity.stop_enabled = false;
@@ -1391,6 +1398,7 @@ impl AppState {
         self.record_paused = false;
         self.live_has_text = false;
         self.live_text = LISTENING.into();
+        self.live_open.clear();
         self.last_transcript = None;
         self.last_segments.clear();
         self.last_recording = None;
@@ -1415,7 +1423,6 @@ impl AppState {
         };
         workers::spawn_recording(
             self.paths.clone(),
-            self.engine.clone(),
             request,
             stop,
             self.tx.clone(),

@@ -1,8 +1,8 @@
 //! Shared VAD tuning and segment-bound helpers.
 //! The actual Silero model runs through `sherpa_engine`; the padding rules
-//! live here so file and live mode can never drift apart.
+//! live here.
 
-use crate::config::{VAD_CHUNK_SAMPLES, VAD_SAMPLE_RATE};
+use crate::config::VAD_SAMPLE_RATE;
 
 pub const VAD_THRESHOLD: f32 = 0.5;
 pub const VAD_MIN_SILENCE_SEC: f32 = 0.5;
@@ -36,36 +36,6 @@ pub fn pad_and_clamp(bounds: &[(usize, usize)], total_samples: usize) -> Vec<(us
     padded
 }
 
-/// Prepend up to `PAD_SAMPLES` of preceding audio from a rolling `history`
-/// buffer, never reaching past the previous segment or the oldest sample.
-pub fn pad_live_segment(
-    history: &[f32],
-    history_start: usize,
-    prev_segment_end: usize,
-    seg_start: usize,
-    seg_samples: &[f32],
-) -> Vec<f32> {
-    let pad_start = prev_segment_end
-        .max(seg_start.saturating_sub(PAD_SAMPLES))
-        .max(history_start);
-    if pad_start >= seg_start {
-        return seg_samples.to_vec();
-    }
-    let lead_from = pad_start.saturating_sub(history_start);
-    let lead_to = seg_start.saturating_sub(history_start).min(history.len());
-    let mut out = Vec::with_capacity(lead_to.saturating_sub(lead_from) + seg_samples.len());
-    if lead_from < lead_to {
-        out.extend_from_slice(&history[lead_from..lead_to]);
-    }
-    out.extend_from_slice(seg_samples);
-    out
-}
-
-/// Split a long buffer into the 512-sample windows Silero expects.
-pub fn windows(samples: &[f32]) -> impl Iterator<Item = &[f32]> {
-    samples.chunks(VAD_CHUNK_SAMPLES)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -88,15 +58,5 @@ mod tests {
         let bounds = [(1000, 2000), (9000, 10_000)];
         let out = pad_and_clamp(&bounds, 12_000);
         assert!(out[0].1 <= out[1].0, "{out:?}");
-    }
-
-    #[test]
-    fn padding_live_never_before_history_or_previous_turn() {
-        let history: Vec<f32> = (0..1000).map(|i| i as f32).collect();
-        let seg = vec![9.0, 10.0];
-        let out = pad_live_segment(&history, 500, 600, 900, &seg);
-        assert_eq!(out.len(), 300 + 2);
-        assert_eq!(out[0], 100.0);
-        assert_eq!(&out[out.len() - 2..], &[9.0, 10.0]);
     }
 }

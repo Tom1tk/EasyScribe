@@ -101,6 +101,11 @@ impl AudioQueue {
     pub fn try_pop(&self) -> Option<Vec<f32>> {
         self.inner.lock().expect("audio queue poisoned").pop_front()
     }
+
+    /// Audio was lost because the reader fell a full queue behind.
+    pub fn dropped(&self) -> bool {
+        self.dropped.load(Ordering::SeqCst)
+    }
 }
 
 #[derive(Serialize)]
@@ -817,7 +822,9 @@ mod tests {
     fn queue_drops_newest_when_full() {
         let q = AudioQueue::new(1);
         q.push_drop_newest(vec![1.0]);
+        assert!(!q.dropped());
         q.push_drop_newest(vec![2.0]);
+        assert!(q.dropped());
         assert_eq!(q.try_pop(), Some(vec![1.0]));
         assert_eq!(q.try_pop(), None);
     }
