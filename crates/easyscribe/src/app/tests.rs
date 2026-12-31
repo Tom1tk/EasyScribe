@@ -143,7 +143,7 @@ fn agent_access_toggle_is_saved_and_read_back() {
     state.agent_access = false;
     state.open_settings();
     assert!(state.agent_access);
-    assert_eq!(state.settings_tab, SettingsTab::Agents);
+    assert_eq!(state.settings_tab, SettingsTab::Speech);
 }
 
 #[test]
@@ -335,4 +335,20 @@ fn rename_commits_all_targets_and_reports_success() {
         state.last_recording,
         Some(dir.path().join("Team meeting final.wav"))
     );
+}
+
+#[test]
+fn the_speech_device_is_saved_and_the_cards_arrive() {
+    let mut state = test_state();
+    state.open_settings();
+    assert_eq!(state.speech_device, SpeechDevice::Auto);
+    let cards = state.rx.recv_timeout(Duration::from_secs(20)).unwrap();
+    state.apply(cards);
+    assert!(state.cards.is_some());
+
+    let gone = SpeechDevice::Card("A card that was removed".into());
+    state.choose_speech_device(gone.clone());
+    state.speech_device = SpeechDevice::Auto;
+    state.open_settings();
+    assert_eq!(state.speech_device, gone);
 }

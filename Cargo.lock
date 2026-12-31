@@ -468,6 +468,7 @@ dependencies = [
  "dirs 6.0.0",
  "fs2",
  "hound",
+ "libloading",
  "log",
  "regex",
  "rodio",

@@ -14,8 +14,10 @@ use std::time::{Duration, Instant};
 
 use crate::config::{VAD_CHUNK_SAMPLES as WINDOW, VAD_SAMPLE_RATE};
 use crate::diarizer::kill_and_reap;
+use crate::gpu::{self, SpeechDevice};
 use crate::model::Segment;
 use crate::report::CancelToken;
+use crate::settings::Settings;
 use crate::{Error, Paths, Reporter, Result};
 
 const RATE: usize = VAD_SAMPLE_RATE as usize;
@@ -99,22 +101,29 @@ pub fn transcribe_file(
         std::fs::create_dir_all(work.0.join(name))?;
     }
     write_pieces(audio_path, &pieces, &work.0.join("in"), cancel)?;
-    if has_graphics_card(paths, &work.0, cancel)? {
-        reporter.log(&format!("[Transcribe] {ENGINE_LABEL} on the graphics card"));
-        match run(paths, &work.0, &pieces, "auto", cancel, reporter) {
+    let device = choose_device(paths, &work.0, cancel, reporter)?;
+    reporter.log(&format!("[Transcribe] {ENGINE_LABEL} on {device}"));
+    if device != Device::Processor {
+        match run(paths, &work.0, &pieces, &device, cancel, reporter) {
             Err(Error::Cancelled) => return Err(Error::Cancelled),
             Err(error) => {
                 log::warn!("The graphics card failed: {error}");
                 reporter.log("[Transcribe] The graphics card failed. Using the processor…");
                 std::fs::remove_dir_all(work.0.join("out"))?;
                 std::fs::create_dir(work.0.join("out"))?;
-                run(paths, &work.0, &pieces, "cpu", cancel, reporter)?;
+                run(
+                    paths,
+                    &work.0,
+                    &pieces,
+                    &Device::Processor,
+                    cancel,
+                    reporter,
+                )?;
             }
             Ok(()) => {}
         }
     } else {
-        reporter.log(&format!("[Transcribe] {ENGINE_LABEL} on the processor"));
-        run(paths, &work.0, &pieces, "cpu", cancel, reporter)?;
+        run(paths, &work.0, &pieces, &device, cancel, reporter)?;
     }
 
     let mut segments = Vec::new();
@@ -308,6 +317,51 @@ fn command(paths: &Paths, work: &Path) -> Command {
     command
 }
 
+/// Where one decode runs.
+#[derive(Debug, PartialEq, Eq)]
+enum Device {
+    Processor,
+    /// The card the speech program picks: a separate one comes first.
+    AnyCard,
+    Card(gpu::Card),
+}
+
+impl std::fmt::Display for Device {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Device::Processor => write!(f, "the processor"),
+            Device::AnyCard => write!(f, "the graphics card"),
+            Device::Card(card) => write!(f, "{}", card.name),
+        }
+    }
+}
+
+/// The device chosen in Settings, or the best one.
+fn choose_device(
+    paths: &Paths,
+    work: &Path,
+    cancel: &CancelToken,
+    reporter: &Arc<dyn Reporter>,
+) -> Result<Device> {
+    match Settings::load(&paths.settings_file).load_speech_device() {
+        SpeechDevice::Processor => return Ok(Device::Processor),
+        SpeechDevice::Card(name) => {
+            if let Some(card) = gpu::cards(paths).iter().find(|card| card.name == name) {
+                return Ok(Device::Card(card.clone()));
+            }
+            reporter.log(&format!(
+                "[Transcribe] {name} was not found. Choosing automatically."
+            ));
+        }
+        SpeechDevice::Auto => {}
+    }
+    Ok(if has_graphics_card(paths, work, cancel)? {
+        Device::AnyCard
+    } else {
+        Device::Processor
+    })
+}
+
 /// Graphics built into the processor is slower than the processor itself, so
 /// only a separate card counts. `doctor` lists one as `Vulkan0 (gpu, ...)`.
 fn has_graphics_card(paths: &Paths, work: &Path, cancel: &CancelToken) -> Result<bool> {
@@ -364,13 +418,23 @@ fn run(
     paths: &Paths,
     work: &Path,
     pieces: &[Piece],
-    backend: &str,
+    device: &Device,
     cancel: &CancelToken,
     reporter: &Arc<dyn Reporter>,
 ) -> Result<()> {
     let out = work.join("out");
     let log_path = work.join("log.txt");
-    let child = command(paths, work)
+    let mut command = command(paths, work);
+    if let Device::Card(card) = device {
+        command.env("GGML_VK_VISIBLE_DEVICES", card.index.to_string());
+    }
+    let backend = match device {
+        Device::Processor => "cpu",
+        Device::AnyCard => "auto",
+        // Fails without the card, where "auto" would use the processor unsaid.
+        Device::Card(_) => "vulkan",
+    };
+    let child = command
         .args(["transcribe", "--offline", "-l", "en", "-f", "text"])
         .args(["--jobs", "1", "--model-pack"])
         .arg(&paths.openasr_model)
@@ -396,7 +460,7 @@ fn run(
             moved = Instant::now();
             reporter.progress(pieces[done - 1].audio.1 as f64 / last as f64);
         }
-        backend != "cpu" && moved.elapsed() > GRAPHICS_STALL
+        *device != Device::Processor && moved.elapsed() > GRAPHICS_STALL
     })?;
     if status.success() {
         reporter.progress(1.0);

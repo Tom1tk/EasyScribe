@@ -1,6 +1,6 @@
 //! The Settings window, the copy for AI apps, and the first-start unpacking.
 
-use easyscribe_core::{Paths, agent_copy, payload, settings::Settings};
+use easyscribe_core::{Paths, agent_copy, gpu, payload, settings::Settings};
 
 use super::*;
 
@@ -133,14 +133,17 @@ impl AppState {
         std::mem::take(&mut self.mic_menu_open)
     }
 
-    /// Open Settings on the AI agents tab, with agent access read from disk
-    /// (an agent cannot change it, but another window could have).
+    /// Open Settings on the first tab, with the values read from disk, because
+    /// another window could have changed them.
     pub fn open_settings(&mut self) {
-        self.agent_access = Settings::load(self.paths.settings_file.clone()).load_agent_access();
+        let saved = Settings::load(self.paths.settings_file.clone());
+        self.agent_access = saved.load_agent_access();
+        self.speech_device = saved.load_speech_device();
+        self.find_cards();
         self.agent_copy = agent_copy::current(&self.paths.data_dir, &self.paths.base_dir);
         self.mic_menu_open = false;
         self.settings_open = true;
-        self.settings_tab = SettingsTab::Agents;
+        self.settings_tab = SettingsTab::Speech;
         self.settings_copied = false;
         self.settings_note = None;
     }
@@ -154,6 +157,37 @@ impl AppState {
     pub fn set_settings_tab(&mut self, tab: SettingsTab) {
         self.settings_tab = tab;
         self.settings_copied = false;
+        self.settings_note = None;
+    }
+
+    /// Read the names of the graphics cards, away from the window's thread: a
+    /// sleeping card takes a moment to answer.
+    fn find_cards(&self) {
+        if self.cards.is_some() {
+            return;
+        }
+        let (paths, tx, waker) = (self.paths.clone(), self.tx.clone(), self.waker.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(Event::Cards(gpu::cards(&paths).to_vec()));
+            if let Some(waker) = waker {
+                waker();
+            }
+        });
+    }
+
+    /// Save what transcribes files. On failure the old choice stays.
+    pub fn choose_speech_device(&mut self, device: SpeechDevice) {
+        match self.settings.save_speech_device(&device) {
+            Ok(()) => {
+                log::info!("Speech device set to {device:?}");
+                self.speech_device = device;
+                self.settings_note = None;
+            }
+            Err(error) => {
+                log::error!("Could not save the speech device: {error}");
+                self.settings_note = Some(format!("Could not save this setting: {error}"));
+            }
+        }
     }
 
     /// Save the flipped agent access. On failure the old value stays.

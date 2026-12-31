@@ -9,6 +9,7 @@ pub mod config;
 pub mod diarizer;
 pub mod error;
 pub mod ffmpeg;
+pub mod gpu;
 pub mod live;
 pub mod local_diarize;
 pub mod logger;

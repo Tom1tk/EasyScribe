@@ -1,7 +1,8 @@
-//! The Settings window: an "AI agents" tab (agent access and how to connect)
-//! and the "Privacy" tab (where data is saved). It replaces the old Privacy
-//! overlay and keeps its card style. See `docs/AGENT_API.md`.
+//! The Settings window: "Speech" (what transcribes files), "AI agents" (agent
+//! access and how to connect, see `docs/AGENT_API.md`) and "Privacy" (where
+//! data is saved).
 
+use easyscribe_core::gpu::SpeechDevice;
 use rune::{Color, Cursor, El, ScrollSpec, col, row, text};
 
 use crate::app::{AppState, SettingsTab};
@@ -11,6 +12,7 @@ use crate::widgets::{ButtonKind, button, switch};
 pub fn settings_overlay(s: &AppState) -> El {
     let t = &s.theme;
     let body = match s.settings_tab {
+        SettingsTab::Speech => speech_tab(s),
         SettingsTab::Agents => agents_tab(s),
         SettingsTab::Privacy => privacy_tab(s),
     };
@@ -62,7 +64,6 @@ pub fn settings_overlay(s: &AppState) -> El {
         )
 }
 
-/// Two teal parts, styled like the Files/Record switch.
 fn tab_switch(s: &AppState) -> El {
     let t = &s.theme;
     let mut container = row()
@@ -75,6 +76,7 @@ fn tab_switch(s: &AppState) -> El {
         .gap(4.0)
         .self_start();
     for (tab, label, key) in [
+        (SettingsTab::Speech, "Speech", "settings-tab-speech"),
         (SettingsTab::Agents, "AI agents", "settings-tab-agents"),
         (SettingsTab::Privacy, "Privacy", "settings-tab-privacy"),
     ] {
@@ -108,6 +110,120 @@ fn tab_switch(s: &AppState) -> El {
         );
     }
     container
+}
+
+/// Why the last change was not saved.
+fn save_problem(s: &AppState) -> Option<El> {
+    let note = s.settings_note.clone()?;
+    Some(text(note).font(type_::SMALL).color(s.theme.crimson).wrap())
+}
+
+fn speech_tab(s: &AppState) -> El {
+    let t = &s.theme;
+    let cards = s.cards.as_deref().unwrap_or_default();
+    let mut choices = vec![(
+        SpeechDevice::Auto,
+        "Auto".to_owned(),
+        "Uses your separate graphics card if there is one, otherwise the processor.",
+    )];
+    choices.extend(cards.iter().map(|card| {
+        let about = if card.integrated {
+            "Graphics built into the processor. Usually the slowest."
+        } else {
+            "Graphics card"
+        };
+        (
+            SpeechDevice::Card(card.name.clone()),
+            card.name.clone(),
+            about,
+        )
+    }));
+    // A card that was removed stays visible, so the choice is never a mystery.
+    if let (SpeechDevice::Card(name), Some(_)) = (&s.speech_device, &s.cards)
+        && !cards.iter().any(|card| card.name == *name)
+    {
+        choices.push((
+            s.speech_device.clone(),
+            name.clone(),
+            "Not found on this computer. Auto is used instead.",
+        ));
+    }
+    choices.push((
+        SpeechDevice::Processor,
+        "Processor".to_owned(),
+        "Works on every computer.",
+    ));
+
+    let mut group = col()
+        .key("speech-devices")
+        .role("radiogroup")
+        .label("Transcribe files with")
+        .w_full()
+        .gap(8.0)
+        .focus_group();
+    for (index, (device, title, about)) in choices.into_iter().enumerate() {
+        group = group.child(device_choice(s, index, device, title, about));
+    }
+
+    let mut tab = col()
+        .key("settings-speech")
+        .w_full()
+        .gap(14.0)
+        // Room for the focus ring inside the scrolling area.
+        .padding(4.0)
+        .child(
+            text("Transcribe files with")
+                .font(type_::STRONG)
+                .color(t.ink),
+        )
+        .child(group);
+    if let Some(note) = save_problem(s) {
+        tab = tab.child(note);
+    }
+    tab.child(
+        text(if s.cards.is_some() {
+            "A change applies from the next file. If a graphics card fails, the processor takes over. Live words always use the processor."
+        } else {
+            "Looking for graphics cards…"
+        })
+        .font(type_::BODY)
+        .color(t.muted)
+        .wrap(),
+    )
+}
+
+fn device_choice(
+    s: &AppState,
+    index: usize,
+    device: SpeechDevice,
+    title: String,
+    about: &'static str,
+) -> El {
+    let t = &s.theme;
+    let on = s.speech_device == device;
+    let (border, line, fill) = if on {
+        (2.0, t.teal, t.teal_soft)
+    } else {
+        (1.0, t.border, t.surface)
+    };
+    let choice = col()
+        .key(format!("speech-device-{index}"))
+        .role("radio")
+        .label(format!("{title}. {about}"))
+        .checked(on)
+        .focusable(true)
+        .w_full()
+        .py(10.0)
+        .px(14.0)
+        .radius(metric::RADIUS_MD)
+        .fill(fill)
+        .border(border, line)
+        .cursor(Cursor::Pointer)
+        .focus_ring(2.0, 2.0, t.teal)
+        .hover(if on { fill } else { t.surface_alt })
+        .on_press(move |s: &mut AppState| s.choose_speech_device(device.clone()))
+        .child(text(title).font(type_::STRONG).color(t.ink).wrap());
+    choice.child(text(about).font(type_::BODY).color(t.muted).wrap())
 }
 
 fn agents_tab(s: &AppState) -> El {
@@ -150,13 +266,8 @@ fn agents_tab(s: &AppState) -> El {
         .w_full()
         .gap(14.0)
         .child(toggle);
-    if let Some(note) = &s.settings_note {
-        tab = tab.child(
-            text(note.clone())
-                .font(type_::SMALL)
-                .color(t.crimson)
-                .wrap(),
-        );
+    if let Some(note) = save_problem(s) {
+        tab = tab.child(note);
     }
     tab.child(
         text("AI apps on this computer, such as Claude, can then transcribe audio and video files, choose the same options you can, and read the technical logs. They connect to EasyScribe directly on this computer. Nothing goes online.")
@@ -309,37 +420,38 @@ fn privacy_tab(s: &AppState) -> El {
 fn tab_buttons(s: &AppState) -> El {
     let t = &s.theme;
     let first = match s.settings_tab {
-        SettingsTab::Agents => button(
-            t,
-            if s.settings_copied {
-                "Copied"
-            } else {
-                "Copy setup"
-            },
-            ButtonKind::Plain,
-            true,
-            |_: &mut AppState| {},
-        )
-        .on_press(|s: &mut AppState, tx: &mut rune::Tx| {
-            tx.copy(s.agent_config());
-            s.settings_copied = true;
-        })
-        .key("copy-agent-setup"),
-        SettingsTab::Privacy => button(
+        SettingsTab::Speech => None,
+        SettingsTab::Agents => Some(
+            button(
+                t,
+                if s.settings_copied {
+                    "Copied"
+                } else {
+                    "Copy setup"
+                },
+                ButtonKind::Plain,
+                true,
+                |_: &mut AppState| {},
+            )
+            .on_press(|s: &mut AppState, tx: &mut rune::Tx| {
+                tx.copy(s.agent_config());
+                s.settings_copied = true;
+            })
+            .key("copy-agent-setup"),
+        ),
+        SettingsTab::Privacy => Some(button(
             t,
             "Open logs folder",
             ButtonKind::Plain,
             true,
             |s: &mut AppState| s.open_logs_folder(),
-        ),
+        )),
     };
-    row()
-        .w_full()
-        .justify_end()
-        .gap(8.0)
-        .pt(4.0)
-        .child(first)
-        .child(close_button(s))
+    let mut buttons = row().w_full().justify_end().gap(8.0).pt(4.0);
+    if let Some(first) = first {
+        buttons = buttons.child(first);
+    }
+    buttons.child(close_button(s))
 }
 
 fn close_button(s: &AppState) -> El {

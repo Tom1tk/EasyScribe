@@ -6,11 +6,16 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
+use crate::gpu::SpeechDevice;
 use crate::{Error, Result};
 
 const RECORDINGS_DIR_KEY: &str = "recordings_dir";
 const SPEAKER_SPEED_KEY: &str = "speaker_speed_factor";
 const AGENT_ACCESS_KEY: &str = "agent_access_enabled";
+/// Missing for Auto, `processor`, or `card:` and the card's name.
+const SPEECH_DEVICE_KEY: &str = "speech_device";
+const PROCESSOR: &str = "processor";
+const CARD_PREFIX: &str = "card:";
 
 #[derive(Debug, Clone)]
 pub struct Settings {
@@ -98,6 +103,25 @@ impl Settings {
         self.save(AGENT_ACCESS_KEY, Some(Value::Bool(enabled)))
     }
 
+    pub fn load_speech_device(&self) -> SpeechDevice {
+        match self.data.get(SPEECH_DEVICE_KEY).and_then(Value::as_str) {
+            Some(PROCESSOR) => SpeechDevice::Processor,
+            Some(text) => text
+                .strip_prefix(CARD_PREFIX)
+                .map_or(SpeechDevice::Auto, |name| SpeechDevice::Card(name.into())),
+            None => SpeechDevice::Auto,
+        }
+    }
+
+    pub fn save_speech_device(&mut self, device: &SpeechDevice) -> Result<()> {
+        let text = match device {
+            SpeechDevice::Auto => None,
+            SpeechDevice::Processor => Some(PROCESSOR.to_owned()),
+            SpeechDevice::Card(name) => Some(format!("{CARD_PREFIX}{name}")),
+        };
+        self.save(SPEECH_DEVICE_KEY, text.map(Value::String))
+    }
+
     fn save(&mut self, key: &str, value: Option<Value>) -> Result<()> {
         // Workers write other keys through their own `Settings` instance
         // (speaker speed, a failed GPU). Reload before merging so a folder
@@ -180,6 +204,25 @@ mod tests {
         let s2 = Settings::load(&path);
         assert_eq!(s2.load_recordings_dir().as_deref(), Some(chosen.as_path()));
         assert_eq!(s2.load_speaker_speed(), Some(1.235));
+    }
+
+    #[test]
+    fn round_trips_the_speech_device() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        for device in [
+            SpeechDevice::Processor,
+            SpeechDevice::Card("Radeon: 7600".into()),
+            SpeechDevice::Auto,
+        ] {
+            Settings::load(&path).save_speech_device(&device).unwrap();
+            assert_eq!(Settings::load(&path).load_speech_device(), device);
+        }
+        std::fs::write(&path, r#"{"speech_device":7}"#).unwrap();
+        assert_eq!(
+            Settings::load(&path).load_speech_device(),
+            SpeechDevice::Auto
+        );
     }
 
     #[test]

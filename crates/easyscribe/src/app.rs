@@ -19,6 +19,7 @@ use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::time::{Duration, Instant};
 
 use easyscribe_core::diarizer::SpeakerPreview;
+use easyscribe_core::gpu::{Card, SpeechDevice};
 use easyscribe_core::live::LiveEvent;
 use easyscribe_core::{
     CancelToken, Paths, PauseToken, Segment, Status, payload, settings::Settings,
@@ -37,9 +38,10 @@ pub use startup::{recover_before_ui, startup, startup_error};
 /// of a double click does not press the button that took its place.
 const SETTLE: Duration = Duration::from_millis(400);
 
-/// The two tabs of the Settings window.
+/// The tabs of the Settings window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsTab {
+    Speech,
     Agents,
     Privacy,
 }
@@ -284,6 +286,7 @@ pub enum Event {
     LiveOverflow,
     AskNames(SpeakerPreview, SyncSender<NamingReply>),
     FindDone(workers::FindDone),
+    Cards(Vec<Card>),
     Preparing { stage: String, progress: f32 },
     Prepared(payload::Prepared),
     PrepareFailed(String),
@@ -341,10 +344,14 @@ pub struct AppState {
     pub settings_tab: SettingsTab,
     /// "Copy setup" shows "Copied" until the tab or the window changes.
     pub settings_copied: bool,
-    /// A failed save of the agent access setting.
+    /// A setting that could not be saved.
     pub settings_note: Option<String>,
     /// Agent access as last read from or saved to settings.json.
     pub agent_access: bool,
+    /// What transcribes files, as last read from or saved to settings.json.
+    pub speech_device: SpeechDevice,
+    /// This computer's graphics cards; none until they have been read.
+    pub cards: Option<Vec<Card>>,
     /// The agent copy AI apps should run, when it is current.
     pub agent_copy: Option<PathBuf>,
 
@@ -412,10 +419,12 @@ impl AppState {
             log: Vec::new(),
             log_open: false,
             settings_open: false,
-            settings_tab: SettingsTab::Agents,
+            settings_tab: SettingsTab::Speech,
             settings_copied: false,
             settings_note: None,
             agent_access: false,
+            speech_device: SpeechDevice::Auto,
+            cards: None,
             agent_copy: None,
             last_output_folder: None,
             last_transcript: None,
@@ -558,6 +567,7 @@ impl AppState {
             }
             Event::AskNames(preview, reply) => self.show_naming(preview, reply),
             Event::FindDone(done) => self.finish_find(done),
+            Event::Cards(cards) => self.cards = Some(cards),
         }
     }
 

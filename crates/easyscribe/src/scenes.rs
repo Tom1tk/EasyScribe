@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use easyscribe_core::diarizer::SpeakerPreview;
+use easyscribe_core::gpu::{Card, SpeechDevice};
 use easyscribe_core::{Segment, Status};
 
 use crate::app::{
@@ -43,6 +44,7 @@ pub const SCENES: &[Scene] = &[
     ("find-failed", find_failed),
     ("log", log),
     ("recording-log", recording_log),
+    ("settings-speech", settings_speech),
     ("settings-agents", settings_agents),
     ("settings-privacy", settings_privacy),
     ("preparing", preparing),
@@ -349,9 +351,24 @@ fn recording_log(s: &mut AppState) {
     s.log_open = true;
 }
 
-fn settings_agents(s: &mut AppState) {
+fn settings_speech(s: &mut AppState) {
     files(s);
+    let card = |index, name: &str, integrated| Card {
+        index,
+        name: name.into(),
+        integrated,
+    };
+    s.cards = Some(vec![
+        card(0, "Example Graphics 9000", false),
+        card(1, "Example Built-in Graphics", true),
+    ]);
     s.open_settings();
+    s.speech_device = SpeechDevice::Auto;
+}
+
+fn settings_agents(s: &mut AppState) {
+    settings_speech(s);
+    s.set_settings_tab(SettingsTab::Agents);
 }
 
 fn settings_privacy(s: &mut AppState) {
