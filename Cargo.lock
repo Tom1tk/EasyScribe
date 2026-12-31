@@ -443,7 +443,7 @@ checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
 
 [[package]]
 name = "easyscribe"
-version = "4.0.3"
+version = "5.0.0"
 dependencies = [
  "dirs 6.0.0",
  "easyscribe-core",
@@ -459,7 +459,7 @@ dependencies = [
 
 [[package]]
 name = "easyscribe-core"
-version = "4.0.3"
+version = "5.0.0"
 dependencies = [
  "chrono",
  "cpal",
@@ -484,7 +484,7 @@ dependencies = [
 
 [[package]]
 name = "easyscribe-pack"
-version = "4.0.3"
+version = "5.0.0"
 dependencies = [
  "easyscribe-core",
 ]

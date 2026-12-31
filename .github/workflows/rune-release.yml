@@ -1,7 +1,8 @@
-name: Rune Windows Release
+name: Release
 
 # Builds the single-file Rust/Rune EasyScribe.exe and creates it as a draft
-# release. The draft is created first, the small update exe is attached
+# release, together with the Mac and Linux packages of packages.yml.
+# The draft is created first, the small update exe is attached
 # as soon as it is packed, and the full exe once it has passed
 # its checks and the selftest (which also runs the update on top of it).
 # Manual dispatch only. After the checks, publish the draft with
@@ -25,6 +26,28 @@ concurrency:
 jobs:
   openasr:
     uses: ./.github/workflows/openasr.yml
+
+  packages:
+    uses: ./.github/workflows/packages.yml
+    with:
+      tag: ${{ inputs.tag }}
+
+  attach-packages:
+    # After the Windows job, which creates the draft.
+    needs: [packages, release]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: packages-*
+          merge-multiple: true
+      - name: Attach the Mac and Linux packages
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          ls -l
+          gh release upload "$TAG" EasyScribe-* --clobber -R "$GITHUB_REPOSITORY"
 
   release:
     needs: openasr
@@ -97,30 +120,43 @@ jobs:
               same place, and a new, easy to read font.
             - **Faster.** The window opens in a fraction of a second and uses
               less memory.
+            - **Mac and Linux versions.** These are new and have had less testing.
+            - **Choose what does the work.** Auto picks the fastest device; you can
+              choose a graphics card or the processor in Settings.
 
-            **Which file?** Download the full `EasyScribe-${{ inputs.tag }}.exe`,
-            also when you already have EasyScribe 4. The speech models are new,
-            so `EasyScribe-update-${{ inputs.tag }}.exe` only works on a PC that
-            already has EasyScribe 5.
+            ### Which file?
+            | System | File |
+            |---|---|
+            | Windows 10 or 11 | `EasyScribe-${{ inputs.tag }}.exe` |
+            | Windows, with EasyScribe 5 already on the PC | `EasyScribe-update-${{ inputs.tag }}.exe` |
+            | Mac with Apple silicon, macOS 13 or later | `EasyScribe-${{ inputs.tag }}-mac-arm64.dmg` |
+            | Ubuntu 22.04, Debian 12 or later | `EasyScribe-${{ inputs.tag }}-linux-x64.deb` |
+            | Other recent 64-bit Linux | `EasyScribe-${{ inputs.tag }}-linux-x64.AppImage` |
 
-            Double-click it to start. The first launch unpacks into
-            `%LOCALAPPDATA%\EasyScribe\runtime`; later launches reuse that.
-            Nothing is installed system-wide, and no account or network
-            connection is used.
+            **Coming from EasyScribe 4?** Take the full `.exe`. The speech models
+            are new, so the small update file cannot work.
 
-            **Requirements:** 64-bit Windows 10 or 11 on an x86-64 processor
-            with **AVX2, FMA, F16C and BMI2**. A separate graphics card is used
-            when there is one; otherwise the processor does the work.
+            **Windows:** double-click the file to start. The first launch unpacks
+            into `%LOCALAPPDATA%\EasyScribe\runtime`; later launches reuse that. The
+            processor needs **AVX2, FMA, F16C and BMI2**. SmartScreen may warn
+            because the file is unsigned: choose **More info → Run anyway**.
+
+            **Mac:** drag EasyScribe into Applications and start it there. The first
+            start is blocked because the app is not signed by Apple: open **System
+            Settings → Privacy & Security** and choose **Open Anyway**.
+
+            **Linux:** install the `.deb` with `sudo apt install ./<file>`, or allow
+            the AppImage to run with `chmod +x`.
 
             ### Notes
-            - Windows may show SmartScreen because the exe is unsigned. Choose
-              **More info → Run anyway**.
+            - Not tested yet on Mac and Linux: a real microphone, real graphics
+              cards, and the first start of a downloaded file.
             - The app works fully offline. ffmpeg is restricted to local files.
             - Temporary audio is deleted after each file and again on exit.
             - **Licensing:** EasyScribe is MIT. The speech models are
-              Apache-2.0. See `licenses/THIRD-PARTY-NOTICES.txt` in the runtime.
+              Apache-2.0. See `licenses/THIRD-PARTY-NOTICES.txt`.
 
-            Windows build: ${{ steps.revision.outputs.sha }}
+            Build: ${{ steps.revision.outputs.sha }}
         run: |
           $env:NOTES | Set-Content -Encoding utf8 release-notes.md
           # Only a suffixed tag (v5.0.0-rc.1) is a pre-release.

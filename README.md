@@ -23,7 +23,7 @@
 - **Know who said what.** EasyScribe can find the different speakers, and you can give them names.
 - **Fast on most PCs.** It uses your graphics card when you have one, and your processor when you do not. You can choose in **Settings**.
 - **Made for English.** The speech model is small and accurate for English. Other languages are not supported.
-- **One file, no setup wizard.** Download one `.exe`, double-click it, and start. No admin rights needed.
+- **Windows, Mac and Linux.** On Windows it is one `.exe`: double-click it and start. No setup wizard, no admin rights.
 
 ---
 
@@ -86,6 +86,8 @@ After a result, the **Name** box shows the file's current name. Change it or add
 
 ## Get started
 
+### Windows
+
 1. Download `EasyScribe-<version>.exe` from the [Releases](../../releases) page.
 2. Put it in any folder you like. A local folder or a USB stick are both fine.
 3. Double-click it. The first launch shows **Preparing EasyScribe** while it checks and unpacks its files once, into `%LOCALAPPDATA%\EasyScribe\runtime\<hash>`. Later launches reuse that cache and start in about a second.
@@ -98,6 +100,24 @@ There is no install-location picker, no shortcut step and no admin rights. The e
 > **Windows SmartScreen:** EasyScribe is not code-signed, so Windows may warn the first time. Select **More info → Run anyway**. You can also right-click the `.exe`, select **Properties → Unblock**, then **OK** before the first start.
 
 > **Portable mode:** create an empty file named `EasyScribe.portable` next to the `.exe`. Settings, logs, temporary audio and the extracted runtime are then kept in `EasyScribe-data` beside the executable instead of `%LOCALAPPDATA%`.
+
+### Mac
+
+You need a Mac with Apple silicon (M1 or later) and macOS 13 or later.
+
+1. Download `EasyScribe-<version>-mac-arm64.dmg` from the [Releases](../../releases) page and open it.
+2. Drag **EasyScribe** into **Applications**, and start it from there.
+3. The app is not signed with a paid Apple account, so macOS blocks the first start. Open **System Settings → Privacy & Security**, scroll down and select **Open Anyway**.
+4. macOS asks for the microphone the first time you record. Select **Allow**.
+
+### Linux
+
+You need a 64-bit x86 computer with Ubuntu 22.04, Debian 12 or something as recent.
+
+- **Ubuntu and Debian:** download `EasyScribe-<version>-linux-x64.deb`, then run `sudo apt install ./EasyScribe-<version>-linux-x64.deb`.
+- **Other systems:** download `EasyScribe-<version>-linux-x64.AppImage`, allow it to run (`chmod +x`), and start it.
+
+To update on Mac or Linux, install the new version over the old one.
 
 ---
 
@@ -131,8 +151,9 @@ After a pause, the next block starts here.
 | The first launch takes a while | That launch verifies and unpacks the bundled models once. Later launches reuse the cache and start quickly. |
 | **Preparing EasyScribe** stops with an error | Download the `.exe` again. If it still fails, delete `%LOCALAPPDATA%\EasyScribe\runtime` and start once more. |
 | **Name the speakers** cannot be turned on | The speaker models are missing from the runtime cache. Download the `.exe` again. |
-| No microphones in the list | Check your microphone in the Windows sound settings. |
+| No microphones in the list | Check your microphone in the sound settings of your computer. On a Mac, also check **System Settings → Privacy & Security → Microphone**. |
 | Antivirus flags the `.exe` | Unsigned single-file apps are sometimes flagged by mistake. Add an exclusion only for a file downloaded from this project's Releases page. |
+| macOS says EasyScribe cannot be opened | Open **System Settings → Privacy & Security** and select **Open Anyway**. |
 | Transcription is slow | Select **Log** to see which device did the work. In **Settings → Speech**, choose your graphics card or **Auto**. Updating the graphics driver can help. |
 | An unfinished recording is found at startup | Choose **Yes** to rebuild it as a `.wav`; the raw audio is kept if you choose **No**. |
 
@@ -176,6 +197,8 @@ EasyScribe never sends data off the computer. How this is enforced:
 | Technical logs | the same EasyScribe data folder. File names and progress only, never transcript text | The last 10 are kept |
 | Runtime cache | `%LOCALAPPDATA%\EasyScribe\runtime\<hash>` | Replaced on update |
 
+On a Mac, the data folder is `~/Library/Application Support/EasyScribe`. On Linux it is `~/.local/share/EasyScribe`. There is no runtime cache there.
+
 To remove everything, delete your transcripts and the `%LOCALAPPDATA%\EasyScribe` folder (or `EasyScribe-data` in portable mode).
 
 ## Distribution layout
@@ -191,6 +214,8 @@ The executable is a normal Windows program with an appended archive; Windows ign
 
 **Updates.** The payload hash is the cache key, so a new version extracts once. The small update executable lists every file but leaves out the large ones (speech models and ffmpeg). It takes those from an earlier runtime after checking size and SHA-256. If they are not there, it stops before it changes anything and asks for the full download.
 
+**Mac and Linux.** The `.dmg`, `.deb` and `.AppImage` hold the same files as plain files, so nothing is unpacked on the first launch.
+
 **Why extract at all?** openasr, ffmpeg and the models must exist as real files on disk. Extracting once keeps launches fast without an installer, registry entries or admin rights.
 
 ## Project layout
@@ -202,11 +227,13 @@ crates/easyscribe-core/        Domain logic: ffmpeg, openasr, live words,
                                agent tools, single-exe payload
 crates/easyscribe/             Rune UI: views, app state, workers, dialogs
 crates/easyscribe-pack/        Appends the payload and writes the footer
-scripts/build-windows.ps1      Local single-exe build
-.github/workflows/rune.yml     Linux tests and Windows check
+scripts/build-windows.ps1      Local single-exe build for Windows
+scripts/package-unix.sh        Local .dmg, or .deb and .AppImage
+.github/workflows/rune.yml     Linux and Mac tests, Windows check
+.github/workflows/packages.yml Builds and tests the Mac and Linux packages
 .github/workflows/openasr.yml  Builds the speech program
 .github/workflows/rune-release.yml
-                               Windows pre-release build
+                               Draft release for all three systems
 docs/                          Agent API and the release test checklist
 models/ openasr/ ffmpeg/       Development data folders (ignored by git)
 ```
@@ -227,7 +254,9 @@ pwsh -File scripts/build-windows.ps1
 # -> dist\EasyScribe.exe
 ```
 
-The script builds the app and the packer together with the `release-static` feature (sherpa-onnx from source without text-to-speech, static MSVC runtime), then appends the payload. GitHub Actions runs the same build from **Actions → Rune Windows Release**. It makes a draft pre-release, tests the packed executables, and stays a draft until someone publishes it.
+The script builds the app and the packer together with the `release-static` feature (sherpa-onnx from source without text-to-speech, static MSVC runtime), then appends the payload. GitHub Actions runs the same build from **Actions → Release**, together with the Mac and Linux packages. It makes a draft release, tests every package, and stays a draft until someone publishes it.
+
+On a Mac or on Linux, `scripts/package-unix.sh v<version>` downloads what it needs, checks each file against its hash and writes the packages to `dist/`. `packages.yml` lists the system packages it needs on Linux.
 
 Local checks:
 

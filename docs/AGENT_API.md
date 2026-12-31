@@ -1,6 +1,6 @@
 # Agent API (MCP) — specification
 
-Status: implemented on `rune-rewrite` (4.0.3). This file describes what was built.
+Status: implemented on `rune-rewrite`. This file describes what was built.
 
 ## Goal
 
