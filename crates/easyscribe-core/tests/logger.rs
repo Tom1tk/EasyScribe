@@ -7,6 +7,8 @@ fn setup_is_idempotent_and_keeps_the_first_log_file() {
     easyscribe_core::logger::setup(dir.path()).unwrap();
     easyscribe_core::logger::setup(dir.path()).unwrap();
     log::info!("logger idempotence check");
+    log::debug!(target: "easyscribe_core::x", "own debug line");
+    log::debug!(target: "some_library", "library debug line");
     log::logger().flush();
 
     let logs: Vec<_> = std::fs::read_dir(dir.path())
@@ -18,4 +20,6 @@ fn setup_is_idempotent_and_keeps_the_first_log_file() {
 
     let text = std::fs::read_to_string(&logs[0]).unwrap();
     assert!(text.contains("logger idempotence check"));
+    assert!(text.contains("own debug line"));
+    assert!(!text.contains("library debug line"));
 }

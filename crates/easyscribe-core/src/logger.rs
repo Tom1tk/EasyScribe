@@ -27,7 +27,10 @@ struct FileLogger {
 
 impl log::Log for FileLogger {
     fn enabled(&self, metadata: &log::Metadata) -> bool {
-        metadata.level() <= log::Level::Debug
+        // Debug lines from the libraries added about 3 MB to the log at every start.
+        metadata.level() <= log::Level::Info
+            || (metadata.level() == log::Level::Debug
+                && metadata.target().starts_with("easyscribe"))
     }
 
     fn log(&self, record: &log::Record) {
