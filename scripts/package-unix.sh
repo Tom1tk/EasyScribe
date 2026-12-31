@@ -117,7 +117,7 @@ if [ -z "$sherpa_lib" ] || nm "$sherpa_lib" 2>/dev/null | grep espeak_Initialize
 fi
 
 # The packer of the same Rune version as the app.
-rune_rev=$(sed -n 's/.*rev = "\([0-9a-f]*\)".*/\1/p' Cargo.toml | head -1)
+rune_rev=$(sed -n 's/^rune = .*rev = "\([0-9a-f]*\)".*/\1/p' crates/easyscribe/Cargo.toml)
 rune=target/tools/bin/rune
 if [ ! -x "$rune" ]; then
   cargo install --quiet --git https://github.com/anomalyco/rune --rev "$rune_rev" \
