@@ -1,296 +1,335 @@
-//! Reusable controls painted in the EasyScribe design language.
+//! The shared controls: buttons, switches, cards, rows, icons.
 
-use rune::LoopSpec;
-use rune::{Color, Cursor, El, ScrollSpec, Shape, col, el, row, text};
+use rune::{Color, Cursor, El, LoopSpec, Shape, col, el, row, text};
 
-use crate::app::AppState;
 use crate::theme::{Theme, metric, type_};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonKind {
-    Teal,
-    Coral,
-    Amber,
-    Secondary,
-    Subtle,
-    Link,
-    LinkMuted,
+    /// A small bordered button inside the page.
+    Plain,
+    /// A bordered button in the bottom bar.
+    Big,
+    /// The one filled button of a screen, in the bottom bar.
+    Primary,
+    /// The same, for recording.
+    PrimaryRecord,
 }
 
 impl ButtonKind {
-    fn colors(self, t: &Theme) -> (Color, Color, Color, bool) {
-        // fill, hover, text, has_border
-        match self {
-            Self::Teal => (t.teal, t.teal_hover, Color::WHITE, false),
-            Self::Coral => (t.coral, t.coral_hover, Color::WHITE, false),
-            Self::Amber => (t.amber, t.amber_hover, Color::WHITE, false),
-            Self::Secondary => (t.secondary, t.secondary_hover, t.ink, false),
-            Self::Subtle => (t.surface, t.surface_alt, t.muted, true),
-            Self::Link => (Color::TRANSPARENT, t.surface_alt, t.teal_ink, false),
-            Self::LinkMuted => (Color::TRANSPARENT, t.surface_alt, t.muted, false),
-        }
-    }
-
-    fn ring(self, t: &Theme) -> Color {
-        match self {
-            Self::Teal => t.teal,
-            Self::Coral => t.coral,
-            Self::Amber => t.amber,
-            Self::Secondary | Self::Subtle | Self::Link | Self::LinkMuted => t.teal,
-        }
+    fn big(self) -> bool {
+        self != Self::Plain
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn button<S: 'static>(
     t: &Theme,
     label: impl Into<String>,
     kind: ButtonKind,
-    width: f32,
-    height: f32,
-    font: rune::tok::TextStyle,
+    enabled: bool,
+    on_press: impl Fn(&mut S) + 'static,
+) -> El {
+    button_with(t, None, label, kind, enabled, on_press)
+}
+
+/// A button with an icon before its label.
+pub fn button_with<S: 'static>(
+    t: &Theme,
+    icon: Option<Icon>,
+    label: impl Into<String>,
+    kind: ButtonKind,
     enabled: bool,
     on_press: impl Fn(&mut S) + 'static,
 ) -> El {
     let label = label.into();
-    let (fill, hover, text_color, bordered) = kind.colors(t);
+    let (fill, hover, ink, border) = match kind {
+        ButtonKind::Primary => (t.teal, t.teal_hover, Color::WHITE, None),
+        ButtonKind::PrimaryRecord => (t.coral, t.coral_hover, Color::WHITE, None),
+        _ => (t.surface, t.surface_alt, t.ink, Some(t.border_strong)),
+    };
+    let ink = if enabled { ink } else { t.faint };
     let mut b = row()
         .role("button")
         .label(label.clone())
-        .h(height)
+        .shrink_by(0.0)
+        .h(if kind.big() { 46.0 } else { 36.0 })
+        .px(if kind.big() { 24.0 } else { 16.0 })
+        .gap(8.0)
         .center()
         .justify_center()
         .radius(metric::RADIUS_MD)
-        .fill(if enabled {
+        .fill(if enabled || border.is_some() {
             fill
         } else {
-            match kind {
-                ButtonKind::Link | ButtonKind::LinkMuted => Color::TRANSPARENT,
-                ButtonKind::Subtle => t.surface,
-                _ => t.secondary,
-            }
+            t.secondary
         })
-        .cursor(if enabled {
-            Cursor::Pointer
-        } else {
-            Cursor::Default
-        })
+        .disabled(!enabled)
         .focusable(enabled);
-    if width > 0.0 {
-        b = b.w(width);
-    }
-    if bordered {
-        b = b.border(1.0, t.border);
+    if let Some(border) = border {
+        b = b.border(1.0, if enabled { border } else { t.border });
+    } else {
+        b = b.min_w(180.0);
     }
     if enabled {
         b = b
             .hover(hover)
             .press(Color::BLACK.alpha(0.05))
-            .focus_ring(2.0, 2.0, kind.ring(t))
+            .cursor(Cursor::Pointer)
+            .focus_ring(
+                2.0,
+                2.0,
+                if kind == ButtonKind::PrimaryRecord {
+                    t.coral
+                } else {
+                    t.teal
+                },
+            )
             .on_press(on_press);
     }
-    b.child(
-        text(label)
-            .font(font)
-            .color(if enabled { text_color } else { t.faint })
-            .max_lines(1)
-            .truncate(),
-    )
+    if let Some(icon) = icon {
+        b = b.child(icon.draw(18.0, ink));
+    }
+    let font = match kind {
+        ButtonKind::Plain => type_::BODY,
+        ButtonKind::Big => type_::BIG,
+        _ => type_::BIG_STRONG,
+    };
+    b.child(text(label).font(font).color(ink).max_lines(1))
 }
 
-pub fn card(t: &Theme) -> El {
+/// An underlined text button. `name` is what a screen reader says.
+pub fn link<S: 'static>(
+    t: &Theme,
+    label: &'static str,
+    name: impl Into<String>,
+    on_press: impl Fn(&mut S) + 'static,
+) -> El {
     col()
+        .role("button")
+        .label(name.into())
+        .shrink_by(0.0)
+        .px(4.0)
+        .py(4.0)
+        .radius(metric::RADIUS_SM)
+        .focusable(true)
+        .hover(t.surface_alt)
+        .press(Color::BLACK.alpha(0.05))
+        .cursor(Cursor::Pointer)
+        .focus_ring(2.0, 0.0, t.teal)
+        .on_press(on_press)
+        .child(text(label).font(type_::BODY).color(t.teal_ink).max_lines(1))
+        .child(el().w_full().h(1.0).fill(t.teal_ink))
+}
+
+/// An on/off switch. The whole row it sits in is not pressable: only the switch.
+pub fn switch<S: 'static>(
+    t: &Theme,
+    name: &str,
+    on: bool,
+    enabled: bool,
+    on_toggle: impl Fn(&mut S) + 'static,
+) -> El {
+    let track = match (on, enabled) {
+        (true, true) => t.teal,
+
+        (false, true) => t.muted,
+        (_, false) => t.border,
+    };
+    let mut s = row()
+        .role("switch")
+        .label(name.to_owned())
+        .checked(on)
+        .disabled(!enabled)
+        .shrink_by(0.0)
+        .size(42.0, 24.0)
+        .radius(12.0)
+        .fill(track)
+        .focusable(enabled)
+        .child(
+            el().size(18.0, 18.0)
+                .radius(9.0)
+                .fill(Color::WHITE)
+                .absolute(if on { 21.0 } else { 3.0 }, 3.0),
+        );
+    if enabled {
+        s = s
+            .cursor(Cursor::Pointer)
+            .focus_ring(2.0, 2.0, t.teal)
+            .on_press(on_toggle);
+    }
+    s
+}
+
+/// A white box with the page's standard border.
+pub fn panel(t: &Theme) -> El {
+    col()
+        .w_full()
         .fill(t.surface)
         .radius(metric::RADIUS_LG)
         .border(1.0, t.border)
-        .shadow(2.0, 10.0, t.shadow)
 }
 
-pub fn step_badge(_t: &Theme, number: &str, soft: Color, ink: Color) -> El {
-    col()
-        .size(metric::STEP, metric::STEP)
-        .radius(metric::STEP / 2.0)
-        .fill(soft)
-        .center()
-        .child(text(number.to_owned()).font(type_::STRONG).color(ink))
-}
-
-pub fn step_header(
-    t: &Theme,
-    number: &str,
-    title: &str,
-    soft: Color,
-    ink: Color,
-    right: Option<El>,
-) -> El {
-    let mut r = row()
-        .w_full()
-        .center_y()
-        .gap(10.0)
-        .child(step_badge(t, number, soft, ink))
-        .child(text(title.to_owned()).font(type_::TITLE).color(t.ink));
-    if let Some(right) = right {
-        r = r.child(el().grow(1.0)).child(right);
-    }
-    r
-}
-
-pub fn label(t: &Theme, value: impl Into<String>) -> El {
-    text(value.into()).font(type_::BODY).color(t.ink)
-}
-
-pub fn strong(t: &Theme, value: impl Into<String>) -> El {
-    text(value.into()).font(type_::STRONG).color(t.ink)
-}
-
-pub fn muted(t: &Theme, value: impl Into<String>) -> El {
-    text(value.into()).font(type_::BODY).color(t.muted)
-}
-
-pub fn small_muted(t: &Theme, value: impl Into<String>) -> El {
-    text(value.into()).font(type_::SMALL).color(t.muted)
-}
-
-pub fn link_text(t: &Theme, value: impl Into<String>) -> El {
-    text(value.into()).font(type_::SMALL).color(t.teal_ink)
-}
-
-pub fn checkbox(
-    t: &Theme,
-    checked: bool,
-    enabled: bool,
-    accent: Color,
-    accent_hover: Color,
-    on_toggle: impl Fn(&mut AppState) + 'static,
-) -> El {
-    let fill = if checked { accent } else { t.surface };
-    let mut box_el = el()
-        .role("checkbox")
-        .checked(checked)
-        .size(22.0, 22.0)
-        .radius(metric::RADIUS_SM)
-        .fill(if enabled { fill } else { t.surface_alt })
-        .border(
-            if checked { 0.0 } else { 2.0 },
-            if enabled { accent } else { t.border },
-        )
-        .focusable(enabled);
-    if checked && enabled {
-        box_el = box_el.shape(Shape::new().stroke(
-            vec![[5.0, 11.0], [9.5, 15.5], [17.0, 6.0]],
-            2.4,
-            Color::WHITE,
-        ));
-    }
-    if enabled {
-        box_el = box_el
-            .hover(if checked {
-                accent_hover
-            } else {
-                accent.alpha(0.10)
-            })
-            .press(Color::BLACK.alpha(0.05))
-            .focus_ring(2.0, 2.0, accent)
-            .cursor(Cursor::Pointer)
-            .on_press(move |s: &mut AppState| on_toggle(s));
-    }
-    box_el
-}
-
-pub fn radio(t: &Theme, selected: bool, enabled: bool, accent: Color) -> El {
-    let mut circle = el().size(20.0, 20.0).radius(10.0).fill(t.surface).border(
-        2.0,
-        if enabled {
-            if selected { accent } else { t.border_strong }
-        } else {
-            t.border
-        },
-    );
-    if selected {
-        circle = circle
-            .center()
-            .child(
-                el().size(10.0, 10.0)
-                    .radius(5.0)
-                    .fill(if enabled { accent } else { t.faint }),
-            );
-    }
-    circle
-}
-
-pub fn status_pill(t: &Theme, state: crate::app::FileState) -> El {
-    let (label, fg, bg) = state.pill(t);
-    row()
-        .size(72.0, 24.0)
-        .radius(metric::RADIUS_SM)
-        .fill(bg)
-        .center()
-        .justify_center()
-        .child(text(label).font(type_::SMALL).color(fg))
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Bar {
-    Idle,
-    Determinate(f32),
-    Busy,
-}
-
-pub fn progress_bar(t: &Theme, bar: Bar, color: Color) -> El {
-    let frac = match bar {
-        Bar::Determinate(value) => Some(value.clamp(0.0, 1.0)),
-        Bar::Idle => Some(0.0),
-        Bar::Busy => None,
-    };
-    let mut track = row()
-        .w_full()
-        .h(8.0)
-        .radius(4.0)
-        .fill(t.border)
-        .clip_rounded(4.0);
-    if let Some(frac) = frac {
-        let mut fill = el().h_full().radius(4.0).fill(color);
-        if frac > 0.0 {
-            fill = fill.w_frac(frac);
-        } else {
-            fill = fill.w(0.0);
+/// A panel of rows with a thin line between them.
+pub fn card(t: &Theme, rows: Vec<El>) -> El {
+    let mut body = panel(t).px(18.0).py(4.0).shrink_by(0.0);
+    for (i, line) in rows.into_iter().enumerate() {
+        if i > 0 {
+            body = body.child(divider(t));
         }
-        track = track.child(fill);
-    } else {
-        track = track.child(
-            el().w(220.0)
-                .h_full()
-                .radius(4.0)
-                .fill(color)
-                .looping(LoopSpec::slide(1.25, [-20.0, 0.0], [820.0, 0.0])),
-        );
+        body = body.child(line);
     }
-    track
+    body
 }
 
-pub fn message_banner(t: &Theme, text_value: &str, error: bool) -> El {
+pub fn divider(t: &Theme) -> El {
+    el().w_full().h(1.0).shrink_by(0.0).fill(t.secondary)
+}
+
+/// One line of a card.
+pub fn line() -> El {
+    row().w_full().min_h(52.0).py(8.0).gap(14.0).center_y()
+}
+
+pub fn heading(t: &Theme, value: impl Into<String>) -> El {
+    text(value.into()).font(type_::HEADING).color(t.ink).wrap()
+}
+
+pub fn body(value: impl Into<String>, color: Color) -> El {
+    text(value.into()).font(type_::BODY).color(color)
+}
+
+pub fn strong(value: impl Into<String>, color: Color) -> El {
+    text(value.into()).font(type_::STRONG).color(color)
+}
+
+/// Text that takes the free space of a row and is cut in the middle when too long.
+pub fn stretch(value: impl Into<String>, color: Color) -> El {
+    body(value, color)
+        .grow(1.0)
+        .min_w(0.0)
+        .max_lines(1)
+        .truncate_middle()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Icon {
+    Document,
+    Microphone,
+    List,
+    Gear,
+    Play,
+    Check,
+    Chevron,
+}
+
+impl Icon {
+    /// The icon as line art, drawn on an 18-point grid.
+    pub fn draw(self, size: f32, color: Color) -> El {
+        let k = size / 18.0;
+        let lines: Vec<Vec<[f32; 2]>> = match self {
+            Self::Document => vec![vec![
+                [10.5, 2.0],
+                [4.0, 2.0],
+                [4.0, 16.0],
+                [14.0, 16.0],
+                [14.0, 5.5],
+                [10.5, 2.0],
+                [10.5, 5.5],
+                [14.0, 5.5],
+            ]],
+            Self::Microphone => vec![
+                capsule(9.0, 1.8, 2.6, 9.4),
+                arc(9.0, 8.4, 5.2, 0.0, 180.0),
+                vec![[9.0, 13.6], [9.0, 16.4]],
+                vec![[6.2, 16.4], [11.8, 16.4]],
+            ],
+            Self::List => [4.0, 9.0, 14.0]
+                .into_iter()
+                .flat_map(|y| [vec![[1.8, y], [2.6, y]], vec![[5.6, y], [16.2, y]]])
+                .collect(),
+            Self::Gear => vec![gear(), arc(9.0, 9.0, 2.5, 0.0, 360.0)],
+            Self::Play => vec![vec![[5.0, 3.0], [14.5, 9.0], [5.0, 15.0], [5.0, 3.0]]],
+            Self::Check => vec![vec![[3.0, 9.5], [7.2, 13.7], [15.2, 4.8]]],
+            Self::Chevron => vec![vec![[4.0, 6.5], [9.0, 11.5], [14.0, 6.5]]],
+        };
+        let width = if self == Self::Check { 2.2 } else { 1.4 };
+        let shape = lines.into_iter().fold(Shape::new(), |shape, points| {
+            let points: Vec<[f32; 2]> = points.into_iter().map(|[x, y]| [x * k, y * k]).collect();
+            shape.stroke(points, width * k, color)
+        });
+        el().size(size, size).shrink_by(0.0).shape(shape)
+    }
+}
+
+/// Points along a circle, clockwise from `from` to `to` degrees (0 is right).
+fn arc(cx: f32, cy: f32, r: f32, from: f32, to: f32) -> Vec<[f32; 2]> {
+    const STEPS: i32 = 20;
+    (0..=STEPS)
+        .map(|i| {
+            let a = (from + (to - from) * i as f32 / STEPS as f32).to_radians();
+            [cx + r * a.cos(), cy + r * a.sin()]
+        })
+        .collect()
+}
+
+fn capsule(cx: f32, top: f32, r: f32, height: f32) -> Vec<[f32; 2]> {
+    let mut points = arc(cx, top + r, r, 180.0, 360.0);
+    points.extend(arc(cx, top + height - r, r, 0.0, 180.0));
+    points.push(points[0]);
+    points
+}
+
+fn gear() -> Vec<[f32; 2]> {
+    const TEETH: i32 = 8;
+    let mut points: Vec<[f32; 2]> = (0..TEETH)
+        .flat_map(|tooth| {
+            let middle = tooth as f32 * 360.0 / TEETH as f32;
+            [(-14.0, 5.6), (-8.0, 7.6), (8.0, 7.6), (14.0, 5.6)].map(|(turn, r): (f32, f32)| {
+                let a = (middle + turn).to_radians();
+                [9.0 + r * a.cos(), 9.0 + r * a.sin()]
+            })
+        })
+        .collect();
+    points.push(points[0]);
+    points
+}
+
+/// A progress bar. `None` moves without a number.
+pub fn progress_bar(t: &Theme, name: &str, value: Option<f32>, color: Color) -> El {
+    let track = row()
+        .role("progressbar")
+        .label(name.to_owned())
+        .w_full()
+        .h(12.0)
+        .shrink_by(0.0)
+        .radius(6.0)
+        .fill(t.border)
+        .clip_rounded(6.0);
+    let fill = el().h_full().radius(6.0).fill(color);
+    match value.map(|v| v.clamp(0.0, 1.0)) {
+        Some(v) if v > 0.0 => track
+            .range_value(f64::from(v), 0.0, 1.0)
+            .child(fill.w_frac(v)),
+        Some(v) => track.range_value(f64::from(v), 0.0, 1.0),
+        // The offsets are in widths of the moving part: from just before the
+        // track to just after it.
+        None => track.child(fill.w_frac(0.25).looping(LoopSpec::slide(
+            1.4,
+            [-1.0, 0.0],
+            [4.0, 0.0],
+        ))),
+    }
+}
+
+pub fn message_banner(t: &Theme, value: &str, error: bool) -> El {
     col()
         .w_full()
-        .radius(metric::RADIUS_SM)
+        .shrink_by(0.0)
+        .radius(metric::RADIUS_MD)
         .fill(if error { t.crimson_soft } else { t.surface_alt })
-        .padding(8.0)
-        .px(10.0)
-        .child(
-            text(text_value.to_owned())
-                .font(type_::BODY)
-                .color(if error { t.crimson } else { t.ink })
-                .wrap(),
-        )
-}
-
-pub fn info_pill(_t: &Theme, value: &str, fg: Color, bg: Color) -> El {
-    row()
-        .h(22.0)
-        .px(6.0)
-        .radius(metric::RADIUS_SM)
-        .fill(bg)
-        .center()
-        .child(text(value.to_owned()).font(type_::SMALL).color(fg))
+        .px(14.0)
+        .py(10.0)
+        .child(body(value, if error { t.crimson } else { t.ink }).wrap())
 }
 
 pub fn logo(size: f32) -> El {
@@ -317,43 +356,4 @@ pub fn logo(size: f32) -> El {
         );
     }
     tile
-}
-
-/// A scrollable, selectable read-only text block. `stick_bottom` follows appended
-/// text like the live transcript and details log.
-#[allow(clippy::too_many_arguments)]
-pub fn read_text(
-    key: &'static str,
-    value: String,
-    font: rune::tok::TextStyle,
-    color: Color,
-    fill: Color,
-    padding: f32,
-    min_height: f32,
-    stick_bottom: bool,
-) -> El {
-    el().key(key)
-        .w_full()
-        .grow(1.0)
-        .min_h(min_height)
-        .scroll(ScrollSpec { stick_bottom })
-        .radius(if fill == Color::TRANSPARENT {
-            0.0
-        } else {
-            metric::RADIUS_MD
-        })
-        .fill(fill)
-        .padding(padding)
-        .child(
-            text(value)
-                .font(font)
-                .color(color)
-                .wrap()
-                .selectable(true)
-                .selection_group(true),
-        )
-}
-
-pub fn empty_spacer() -> El {
-    el().grow(1.0)
 }

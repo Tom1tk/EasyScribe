@@ -66,7 +66,7 @@ pub fn set_window_icon(window: &rune::WindowHandle) {
         const SM_CYSMICON: i32 = 50;
         unsafe {
             let module = GetModuleHandleW(std::ptr::null());
-            let icon_id = 1usize as *const u16; // MAKEINTRESOURCEW(1)
+            let icon_id = std::ptr::without_provenance::<u16>(1); // MAKEINTRESOURCEW(1)
             let big = LoadImageW(
                 module,
                 icon_id,

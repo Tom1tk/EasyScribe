@@ -11,6 +11,8 @@ mod dialogs;
 mod legacy;
 mod mcp;
 mod platform;
+#[cfg(feature = "snap")]
+mod scenes;
 mod settings_view;
 mod theme;
 mod views;
@@ -19,13 +21,13 @@ mod workers;
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use easyscribe_core::{Paths, Status, payload};
+use easyscribe_core::{Paths, payload};
 use rune::{AppSpec, Cx, El, Tx, Waker};
 
-use app::{AppState, FileEntry, FileState, Init, UiState};
+use app::{AppState, Init};
 
 static PATHS: OnceLock<Paths> = OnceLock::new();
 /// Set before `rune::run`; `AppSpec::init` is a plain function pointer.
@@ -33,9 +35,6 @@ static FIRST_RUN: AtomicBool = AtomicBool::new(false);
 /// Process start time, shared with the UI thread so a first launch can log the
 /// same startup timings as a cached launch.
 pub(crate) static PROCESS_START: OnceLock<Instant> = OnceLock::new();
-/// The real window height in points. Layout decisions (file rows, short-window
-/// naming, page scroll) must use the same value the window was created with.
-static WINDOW_HEIGHT_BITS: AtomicU32 = AtomicU32::new(0);
 
 /// Seconds since the process started, for startup timing lines.
 pub(crate) fn startup_elapsed() -> f64 {
@@ -56,10 +55,12 @@ fn main() {
         std::process::exit(mcp::run());
     }
     let headless = std::env::args().any(|a| {
-        matches!(
-            a.as_str(),
-            "--snap" | "--scene" | "--list-scenes" | "--script" | "--desktop" | "--selftest"
-        )
+        matches!(a.as_str(), "--selftest" | "--check-start")
+            || cfg!(feature = "snap")
+                && matches!(
+                    a.as_str(),
+                    "--snap" | "--scene" | "--list-scenes" | "--script" | "--desktop"
+                )
     }) || std::env::var_os("EASYSCRIBE_HEADLESS").is_some();
 
     // One GUI instance per user. Without this, a second launch deletes the
@@ -141,6 +142,10 @@ fn main() {
     if std::env::args().any(|arg| arg == "--selftest") {
         std::process::exit(run_selftest(&paths));
     }
+    // The program files are in place, and nothing more is asked for.
+    if std::env::args().any(|arg| arg == "--check-start") {
+        return;
+    }
 
     let cleanup_data = paths.data_dir.clone();
     let cleanup_paths = paths.clone();
@@ -149,14 +154,16 @@ fn main() {
     FIRST_RUN.store(first_run, Ordering::Relaxed);
 
     let height = initial_height();
-    WINDOW_HEIGHT_BITS.store(height.to_bits(), Ordering::Relaxed);
     let spec = AppSpec {
         title: concat!("EasyScribe ", env!("CARGO_PKG_VERSION")).into(),
         size: (900.0, height),
         min_size: Some((760.0, 600.0)),
         init,
         view,
-        scenes: SCENES,
+        #[cfg(feature = "snap")]
+        scenes: scenes::SCENES,
+        #[cfg(not(feature = "snap"))]
+        scenes: &[],
         fonts: &[
             include_bytes!("../../../assets/fonts/AtkinsonHyperlegibleNext.ttf"),
             include_bytes!("../../../assets/fonts/AtkinsonHyperlegibleMono.ttf"),
@@ -236,7 +243,7 @@ fn worker_mode() -> Option<i32> {
 }
 
 /// Load every native model once and decode a short local WAV. The release
-/// workflow runs this on the packed executable; `--list-scenes` alone never
+/// workflow runs this on the packed executable; `--check-start` alone never
 /// touches a speech model.
 fn run_selftest(paths: &Paths) -> i32 {
     use easyscribe_core::diarizer::DiarizationEngine;
@@ -637,28 +644,11 @@ fn init() -> AppState {
         .get()
         .cloned()
         .unwrap_or_else(|| Paths::discover().expect("EasyScribe paths"));
-    let bits = WINDOW_HEIGHT_BITS.load(Ordering::Relaxed);
-    let window_height = if bits == 0 {
-        scene_height()
-    } else {
-        f32::from_bits(bits)
-    };
-    AppState::new(Init {
-        paths,
-        window_height,
-        preparing,
-    })
+    AppState::new(Init { paths, preparing })
 }
 
-fn scene_height() -> f32 {
-    std::env::var("EASYSCRIBE_WINDOW_HEIGHT")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(820.0)
-}
-
-fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    views::view(s, cx)
+fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
+    views::view(s)
 }
 
 fn setup(s: &mut AppState, waker: Waker) {
@@ -676,20 +666,16 @@ fn on_key(s: &mut AppState, event: &rune::KeyEvent, _tx: &mut Tx) -> bool {
     s.handle_key(event)
 }
 
-/// Python's `atexit` cleanup: temporary WAVs and decoder JSON never outlive a
-/// session. Interrupted recordings live in `recordings/` and are handled by
+/// Temporary files never outlive a session. Interrupted recordings live in `recordings/` and are handled by
 /// the recovery prompt instead.
 fn on_close(s: &mut AppState, _tx: &mut Tx) {
-    if let Some(cancel) = &s.record_stop {
-        cancel.cancel();
-    }
     if let Some(cancel) = &s.cancel {
         cancel.cancel();
     }
     easyscribe_core::logger::clean_temp_files(&s.paths.temp_dir);
 }
 
-/// The window fits the work area like the Python app: 820 pt at 1080p, 678 pt
+/// The window fits the screen: 820 pt at 1080p, 678 pt
 /// on a scaled 1366×768 laptop, never below 600.
 fn initial_height() -> f32 {
     // Headless scene renders and visual QA use an explicit height even on
@@ -716,338 +702,27 @@ fn initial_height() -> f32 {
             } else {
                 screen
             };
-            return (logical - 90.0).clamp(600.0, 820.0);
+            (logical - 90.0).clamp(600.0, 820.0)
         }
     }
     #[cfg(not(windows))]
     {
-        scene_height()
+        820.0
     }
-}
-
-// ---------------------------------------------------------------------------
-// Visual QA scenes (`cargo run -p easyscribe -- --snap out.png --scene files`)
-// ---------------------------------------------------------------------------
-
-type Scene = (&'static str, fn(&mut AppState));
-
-const SCENES: &[Scene] = &[
-    ("files-empty", scene_files_empty),
-    ("files", scene_files),
-    ("running", scene_running),
-    ("done", scene_done),
-    ("error", scene_error),
-    ("record", scene_record),
-    ("record-paused", scene_record_paused),
-    ("record-details", scene_record_details),
-    ("record-live-details", scene_record_live_details),
-    ("recording-details", scene_recording_details),
-    ("record-mic-menu", scene_record_mic_menu),
-    ("recording", scene_recording),
-    ("live", scene_live),
-    ("naming", scene_naming),
-    ("find", scene_find),
-    ("settings-agents", scene_settings_agents),
-    ("settings-privacy", scene_settings_privacy),
-    ("details", scene_details),
-    ("preparing", scene_preparing),
-];
-
-fn sample_files(s: &mut AppState) {
-    s.files = vec![
-        file_entry(
-            "Team meeting 2026-09-14.m4a",
-            29_569_024,
-            "/home/user/demo",
-            FileState::Done,
-        ),
-        file_entry(
-            "Interview with Sam.mp3",
-            12_845_056,
-            "/home/user/demo",
-            FileState::Done,
-        ),
-        file_entry(
-            "Conference keynote.mp4",
-            145_000_000,
-            "/home/user/demo",
-            FileState::Waiting,
-        ),
-    ];
-}
-
-fn file_entry(name: &str, size: u64, parent: &str, state: FileState) -> FileEntry {
-    let mut entry = FileEntry::new(PathBuf::from(parent).join(name));
-    entry.state = state;
-    entry.display_name = Some(name.to_owned());
-    entry.display_size = Some(size);
-    entry
-}
-
-fn scene_files_empty(s: &mut AppState) {
-    s.mode = app::Mode::Files;
-    s.ui = UiState::Idle;
-    s.activity = None;
-    s.files.clear();
-}
-
-fn scene_files(s: &mut AppState) {
-    scene_files_empty(s);
-    sample_files(s);
-}
-
-fn scene_running(s: &mut AppState) {
-    scene_files_empty(s);
-    sample_files(s);
-    s.files[0].state = FileState::Done;
-    s.files[1].state = FileState::Working;
-    s.files[2].state = FileState::Waiting;
-    s.ui = UiState::Running;
-    let mut activity = app::Activity::new(&s.theme);
-    activity.apply_status(Status::Transcribing, &s.theme, true);
-    activity.detail = "File 2 of 3: Interview with Sam.mp3".into();
-    activity.bar = app::BarMode::Determinate;
-    activity.progress = 0.42;
-    activity.stop_visible = true;
-    activity.stop_enabled = true;
-    s.activity = Some(activity);
-}
-
-fn scene_done(s: &mut AppState) {
-    scene_files_empty(s);
-    sample_files(s);
-    s.files[2].state = FileState::Done;
-    let mut activity = app::Activity::new(&s.theme);
-    activity.title = "Transcript ready".into();
-    activity.tone = app::Tone::Green;
-    activity.bar = app::BarMode::Determinate;
-    activity.progress = 1.0;
-    activity.bar_color = s.theme.green;
-    activity.detail = "Saved in /home/user/demo".into();
-    activity.open_transcript = true;
-    activity.open_folder = true;
-    s.activity = Some(activity);
-    s.last_output_folder = Some(PathBuf::from("/home/user/demo"));
-    s.last_transcript = Some(PathBuf::from("/home/user/demo/Team meeting 2026-09-14.txt"));
-    s.rename_visible = true;
-    s.rename_edit = rune::TextEdit::new("Team meeting 2026-09-14");
-    s.rename_note = "Renames the transcript. Your original file is not changed.".into();
-}
-
-fn scene_error(s: &mut AppState) {
-    scene_files_empty(s);
-    s.files = vec![file_entry(
-        "Damaged recording.wav",
-        2_400_000,
-        "/home/user/demo",
-        FileState::Failed,
-    )];
-    let mut activity = app::Activity::new(&s.theme);
-    activity.title = "Transcription failed".into();
-    activity.tone = app::Tone::Crimson;
-    activity.bar_color = s.theme.crimson;
-    activity.message = Some((
-        "Could not transcribe Damaged recording.wav. The file may be damaged or have no sound. Select \"Show details\" to see why.".into(),
-        app::MessageKind::Error,
-    ));
-    activity.try_again = true;
-    s.activity = Some(activity);
-}
-
-fn scene_record(s: &mut AppState) {
-    s.mode = app::Mode::Record;
-    s.ui = UiState::Idle;
-    s.activity = None;
-    s.record_mode = app::RecordMode::Best;
-    s.timer_seconds = 0.0;
-}
-
-fn scene_recording(s: &mut AppState) {
-    scene_record(s);
-    s.ui = UiState::Recording;
-    s.record_capturing = true;
-    s.timer_seconds = 83.0;
-    s.level = 0.62;
-    s.live_text = app::LISTENING.into();
-    let mut activity = app::Activity::new(&s.theme);
-    activity.apply_status(Status::Recording, &s.theme, false);
-    activity.stop_visible = false;
-    activity.bar_color = s.theme.coral;
-    s.activity = Some(activity);
-}
-
-fn scene_record_paused(s: &mut AppState) {
-    scene_recording(s);
-    s.record_paused = true;
-    s.level = 0.0;
-    s.timer_seconds = 47.0;
-    if let Some(activity) = &mut s.activity {
-        activity.status = Status::Recording;
-        activity.title = "Recording paused".into();
-        activity.tone = app::Tone::Amber;
-        activity.bar = app::BarMode::Idle;
-        activity.bar_color = s.theme.amber;
-        activity.message = Some((
-            "Recording is paused. Select Resume to continue, or Stop recording to save what you have."
-                .into(),
-            app::MessageKind::Info,
-        ));
-    }
-}
-
-fn scene_live(s: &mut AppState) {
-    scene_record(s);
-    s.record_mode = app::RecordMode::Live;
-    s.ui = UiState::Recording;
-    s.record_capturing = true;
-    s.timer_seconds = 41.0;
-    s.level = 0.35;
-    s.live_has_text = true;
-    s.live_text = "Welcome everyone. Thanks for joining the quarterly review.\nWe will start with the revenue numbers for the north region.\nThat is excellent news. Can you break down the figures by region?".into();
-    let mut activity = app::Activity::new(&s.theme);
-    activity.apply_status(Status::Recording, &s.theme, false);
-    activity.bar_color = s.theme.coral;
-    s.activity = Some(activity);
-}
-
-fn scene_find(s: &mut AppState) {
-    scene_record(s);
-    s.last_recording = Some(PathBuf::from(
-        "/home/user/demo/recording_20261021_143207.wav",
-    ));
-    s.last_transcript = Some(PathBuf::from(
-        "/home/user/demo/recording_20261021_143207.txt",
-    ));
-    s.last_output_folder = Some(PathBuf::from("/home/user/demo"));
-    s.last_segments = vec![
-        easyscribe_core::Segment::new(0.0, 4.2, "Hello and welcome."),
-        easyscribe_core::Segment::new(4.6, 9.1, "Thanks for joining."),
-    ];
-    let mut activity = app::Activity::new(&s.theme);
-    activity.title = "Transcript ready".into();
-    activity.tone = app::Tone::Green;
-    activity.bar = app::BarMode::Determinate;
-    activity.progress = 1.0;
-    activity.bar_color = s.theme.green;
-    activity.detail = "Saved in /home/user/demo".into();
-    activity.open_transcript = true;
-    activity.open_folder = true;
-    s.activity = Some(activity);
-    s.find_card = Some(app::FindCard {
-        estimate: "About 6 minutes".into(),
-        basis: "Based on 27 min of audio, with 19 min of speech. You can keep using your computer and stop at any time."
-            .into(),
-    });
-    s.rename_visible = true;
-    s.rename_edit = rune::TextEdit::new("recording_20261021_143207");
-    s.rename_note = "Renames the recording and its transcripts together.".into();
-}
-
-fn scene_naming(s: &mut AppState) {
-    scene_files_empty(s);
-    sample_files(s);
-    s.ui = UiState::Running;
-    let mut activity = app::Activity::new(&s.theme);
-    activity.apply_status(Status::NamingSpeakers, &s.theme, true);
-    activity.detail = "Team meeting 2026-09-14.m4a".into();
-    s.activity = Some(activity);
-    let rows = vec![
-        app::NamingRow {
-            raw: "SPEAKER_00".into(),
-            default_name: "Speaker 1".into(),
-            share: Some(0.42),
-            clip: Some(PathBuf::from("/tmp/clip0.wav")),
-            edit: rune::TextEdit::new(""),
-        },
-        app::NamingRow {
-            raw: "SPEAKER_01".into(),
-            default_name: "Speaker 2".into(),
-            share: Some(0.31),
-            clip: Some(PathBuf::from("/tmp/clip1.wav")),
-            edit: rune::TextEdit::new(""),
-        },
-        app::NamingRow {
-            raw: "SPEAKER_02".into(),
-            default_name: "Speaker 3".into(),
-            share: Some(0.27),
-            clip: None,
-            edit: rune::TextEdit::new(""),
-        },
-    ];
-    s.naming = Some(app::NamingState { rows, reply: None });
-}
-
-fn scene_settings_agents(s: &mut AppState) {
-    scene_files(s);
-    s.open_settings();
-}
-
-fn scene_settings_privacy(s: &mut AppState) {
-    scene_settings_agents(s);
-    s.set_settings_tab(app::SettingsTab::Privacy);
-}
-
-fn scene_preparing(s: &mut AppState) {
-    s.mode = app::Mode::Files;
-    s.ui = UiState::Idle;
-    s.activity = None;
-    s.preparing = Some(app::PreparingState {
-        stage: "Unpacking the app files".into(),
-        progress: 0.43,
-        error: None,
-    });
-}
-
-fn sample_details_log(s: &mut AppState) {
-    s.log = vec![
-        "".into(),
-        "──────────────────────────────────────────────────".into(),
-        "[File 1/3] Team meeting 2026-09-14.m4a".into(),
-        "[ffmpeg] Extracting audio to 16 kHz mono WAV".into(),
-        "[Transcribe] Loading Cohere Transcribe 2.0 Nano".into(),
-        "[Transcribe] Using the graphics card".into(),
-        "[Transcribe] Transcribed 412 segments".into(),
-        "[Output] Writing transcript to: /home/user/demo/Team meeting 2026-09-14.txt".into(),
-        "[Done] Saved: /home/user/demo/Team meeting 2026-09-14.txt  (28 KB)".into(),
-        "".into(),
-        "──────────────────────────────────────────────────".into(),
-        "[File 2/3] Interview with Sam.mp3".into(),
-        "[ffmpeg] Extracting audio to 16 kHz mono WAV".into(),
-    ];
-}
-
-fn scene_details(s: &mut AppState) {
-    scene_done(s);
-    s.details_open = true;
-    sample_details_log(s);
-}
-
-fn scene_record_details(s: &mut AppState) {
-    scene_record(s);
-    s.details_open = true;
-    sample_details_log(s);
-}
-
-fn scene_record_live_details(s: &mut AppState) {
-    scene_live(s);
-    s.details_open = true;
-    sample_details_log(s);
-}
-
-fn scene_recording_details(s: &mut AppState) {
-    scene_recording(s);
-    s.details_open = true;
-    sample_details_log(s);
-}
-
-fn scene_record_mic_menu(s: &mut AppState) {
-    scene_record(s);
-    s.mic_menu_open = true;
 }
 
 #[cfg(test)]
 mod tests {
-    use super::SelftestLog;
+    use super::{SelftestLog, word_errors, words};
+
+    #[test]
+    fn word_errors_counts_added_missing_and_changed_words() {
+        let count = |want: &str, got: &str| word_errors(&words(want), &words(got));
+        assert_eq!(count("Up 15%, overall.", "up 15 overall"), 0);
+        assert_eq!(count("the north was up", "the south was"), 2);
+        assert_eq!(count("", "thank you"), 2);
+        assert_eq!(count("hello there", ""), 2);
+    }
 
     #[test]
     fn selftest_log_keeps_step_lines_in_the_file() {

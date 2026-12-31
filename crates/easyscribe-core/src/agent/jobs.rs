@@ -2,7 +2,7 @@
 //!
 //! Jobs run one at a time, in the order they were asked for, on one worker
 //! thread: the GPU is shared, so running two at once only makes both slower.
-//! Each job keeps the same activity lines a person sees under "Show details"
+//! Each job keeps the same activity lines a person sees in the log view
 //! in memory. Those lines include transcript text, so they are never written
 //! to the log file (Rule 13).
 

@@ -87,8 +87,8 @@ The agent server is a separate process. It may run while the GUI is open.
 
 ## Tools
 
-All paths are absolute. Text lines are the same lines a person sees under
-**Show details**.
+All paths are absolute. Text lines are the same lines a person sees in the
+**Log** view.
 
 | Tool | Input | Result |
 |---|---|---|

@@ -142,7 +142,7 @@ After a pause, the next block starts here.
 | "Name the speakers" is grey | The speaker models are missing from the runtime cache. Download the `.exe` again. |
 | No microphones in the list | Check your microphone in the Windows sound settings. |
 | Antivirus flags the `.exe` | Unsigned single-file apps are sometimes flagged by mistake. Add an exclusion only for a file downloaded from this project's Releases page. |
-| Transcription is slow | File transcription uses the GPU through Vulkan when the driver supports it; the CPU is slower. Close other large apps, or use a shorter recording. **Show details** shows the engine and thread count. |
+| Transcription is slow | File transcription uses the GPU through Vulkan when the driver supports it; the CPU is slower. Close other large apps, or use a shorter recording. **Log** shows the engine and thread count. |
 | An unfinished recording is found at startup | Choose **Yes** to rebuild it as a `.wav`; the raw audio is kept if you choose **No**. |
 
 ---
@@ -162,7 +162,7 @@ The sections below are for developers and IT staff.
 | Live transcription | sherpa-onnx, Silero VAD chunks | CPU |
 | Speaker diarization | sherpa-onnx: pyannote segmentation-3.0 + WeSpeaker ResNet34-LM | CPU |
 
-File transcription runs the bundled `whisper-cli` as a child process, exactly like v3.2.3. It probes Vulkan devices, prefers a dedicated GPU, remembers one that failed, and retries once on the CPU with `-ng`. A driver crash only kills the child, so the app and the CPU fallback survive. The linked `whisper-rs` engine remains as a fallback when the bundled CLI cannot start (development builds and damaged payloads), and is exercised by the selftest. When that much slower fallback is used, the UI changes to **Transcribing (slow fallback)** and explains that it can take many times longer. **Show details** reports the engine and thread count.
+File transcription runs the bundled `whisper-cli` as a child process, exactly like v3.2.3. It probes Vulkan devices, prefers a dedicated GPU, remembers one that failed, and retries once on the CPU with `-ng`. A driver crash only kills the child, so the app and the CPU fallback survive. The linked `whisper-rs` engine remains as a fallback when the bundled CLI cannot start (development builds and damaged payloads), and is exercised by the selftest. When that much slower fallback is used, the UI changes to **Transcribing (slow fallback)** and explains that it can take many times longer. **Log** reports the engine and thread count.
 
 Speaker diarization also runs in a child process of the same exe, so Stop is immediate and its memory is reclaimed when it exits.
 

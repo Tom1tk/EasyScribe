@@ -390,7 +390,7 @@ jobs:
           # so it takes the development path instead of reporting a damaged exe.
           $env:EASYSCRIBE_BASE_DIR = $PWD.Path
           $process = Start-Process -FilePath "target\release\easyscribe.exe" `
-            -ArgumentList "--list-scenes" -Wait -PassThru -NoNewWindow
+            -ArgumentList "--check-start" -Wait -PassThru -NoNewWindow
           if ($process.ExitCode -ne 0) { throw "easyscribe.exe did not start (exit $($process.ExitCode))" }
 
       # Keep only the two binaries the packaging steps still need. Removing the
@@ -547,7 +547,7 @@ jobs:
           }
           $marker = Join-Path $runtime.FullName ".complete"
           $before = (Get-Item $marker).LastWriteTimeUtc
-          $second = Start-Process -FilePath $out -ArgumentList "--list-scenes" `
+          $second = Start-Process -FilePath $out -ArgumentList "--check-start" `
             -Wait -PassThru -NoNewWindow
           if ($second.ExitCode -ne 0) { throw "The cached launch failed (exit $($second.ExitCode))" }
           $after = (Get-Item $marker).LastWriteTimeUtc
@@ -556,7 +556,7 @@ jobs:
 
           # The small update must prepare from the runtime the full exe made.
           $update = (Resolve-Path "dist\EasyScribe-update-$env:TAG.exe").Path
-          $third = Start-Process -FilePath $update -ArgumentList "--list-scenes" `
+          $third = Start-Process -FilePath $update -ArgumentList "--check-start" `
             -Wait -PassThru -NoNewWindow
           if ($third.ExitCode -ne 0) {
             Get-ChildItem "$data\logs" -ErrorAction SilentlyContinue |

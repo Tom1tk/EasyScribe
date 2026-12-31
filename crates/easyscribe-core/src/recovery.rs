@@ -136,8 +136,8 @@ pub fn recover_pcm_to_wav(
     let tmp = wav_path.with_extension(format!("wav.tmp-{}", std::process::id()));
     let result = (|| -> Result<()> {
         let mut writer = hound::WavWriter::create(&tmp, spec)?;
-        for chunk in raw.chunks_exact(2) {
-            writer.write_sample(i16::from_le_bytes([chunk[0], chunk[1]]))?;
+        for chunk in raw.as_chunks::<2>().0 {
+            writer.write_sample(i16::from_le_bytes(*chunk))?;
         }
         writer.finalize()?;
         // Reopen for writing: Windows `FlushFileBuffers` (Rust's `sync_all`)

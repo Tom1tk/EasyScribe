@@ -1,7 +1,7 @@
 //! Background workers. They own every long-running operation and communicate
 //! with the UI only through [`Event`] values.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
@@ -23,19 +23,19 @@ pub struct BatchRequest {
     pub output_folder: Option<PathBuf>,
     pub timestamps: bool,
     pub diarize: bool,
-    pub batch_recording: Option<PathBuf>,
-    pub overrides: HashMap<PathBuf, PathBuf>,
+    /// The file is a finished recording: keep its live transcript.
+    pub best_quality: bool,
+    /// Transcripts of other files from this session, never written over.
+    pub taken: HashSet<PathBuf>,
 }
 
 #[derive(Debug)]
 pub struct BatchDone {
-    pub total: usize,
     pub saved: Vec<PathBuf>,
     pub failed: Vec<PathBuf>,
     pub cancelled: bool,
     pub fatal: Option<String>,
     pub recording_segments: Option<Vec<Segment>>,
-    pub output_folder: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -80,7 +80,6 @@ pub fn spawn_batch(
     let error_tx = tx.clone();
     let error_waker = waker.clone();
     let error_files = request.files.clone();
-    let error_output = request.output_folder.clone();
     let spawn = std::thread::Builder::new()
         .name("TranscriptionWorker".into())
         .spawn(move || {
@@ -90,11 +89,10 @@ pub fn spawn_batch(
             let mut cancelled = false;
             let mut fatal: Option<String> = None;
             let mut recording_segments = None;
-            let mut output_folder: Option<PathBuf> = None;
             // Two inputs with the same stem (interview.mp3 and interview.wav,
             // or same-named files from different folders) must not overwrite
             // each other's transcript.
-            let mut planned: HashSet<PathBuf> = HashSet::new();
+            let mut planned: HashSet<PathBuf> = request.taken;
 
             for (index, input) in request.files.iter().enumerate() {
                 if cancel.is_cancelled() {
@@ -102,23 +100,6 @@ pub fn spawn_batch(
                     break;
                 }
                 let _ = tx.send(Event::FileState(input.clone(), FileState::Working));
-                let label = if total > 1 {
-                    format!(
-                        "File {} of {}: {}",
-                        index + 1,
-                        total,
-                        outputs::shorten(
-                            input.file_name().and_then(|n| n.to_str()).unwrap_or("?"),
-                            70
-                        )
-                    )
-                } else {
-                    outputs::shorten(
-                        input.file_name().and_then(|n| n.to_str()).unwrap_or("?"),
-                        80,
-                    )
-                };
-                let _ = tx.send(Event::BatchLabel(label));
                 reporter.log("");
                 reporter.log(&"─".repeat(50));
                 reporter.log(&format!(
@@ -156,18 +137,13 @@ pub fn spawn_batch(
                     }
                 };
 
-                let output = request.overrides.get(input).cloned().unwrap_or_else(|| {
-                    if request.batch_recording.is_some() {
-                        outputs::best_quality_output(input)
-                    } else {
-                        outputs::transcript_output(input, request.output_folder.as_deref())
-                    }
-                });
+                let output = if request.best_quality {
+                    outputs::best_quality_output(input)
+                } else {
+                    outputs::transcript_output(input, request.output_folder.as_deref())
+                };
                 let output = outputs::unique_output_path(output, &planned);
                 planned.insert(output.clone());
-                if let Some(parent) = output.parent() {
-                    output_folder = Some(parent.to_path_buf());
-                }
                 let transcribe = transcriber::TranscribeRequest {
                     audio_path: &temp,
                     output_path: &output,
@@ -185,10 +161,13 @@ pub fn spawn_batch(
                 match result {
                     Ok(segments) => {
                         saved.push(output.clone());
-                        if request.batch_recording.is_some() {
+                        if request.best_quality {
                             recording_segments = Some(segments);
                         }
-                        let _ = tx.send(Event::FileState(input.clone(), FileState::Done));
+                        let _ = tx.send(Event::FileSaved {
+                            input: input.clone(),
+                            output,
+                        });
                     }
                     Err(Error::Cancelled) => {
                         reporter.log("[Cancelled] Operation stopped by user");
@@ -236,13 +215,11 @@ pub fn spawn_batch(
                 waker();
             }
             let _ = tx.send(Event::BatchDone(BatchDone {
-                total,
                 saved,
                 failed,
                 cancelled,
                 fatal,
                 recording_segments,
-                output_folder,
             }));
             if let Some(waker) = waker {
                 waker();
@@ -250,13 +227,11 @@ pub fn spawn_batch(
         });
     if let Err(error) = spawn {
         let _ = error_tx.send(Event::BatchDone(BatchDone {
-            total: error_files.len(),
             saved: Vec::new(),
             failed: error_files,
             cancelled: false,
             fatal: Some(format!("Could not start transcription: {error}")),
             recording_segments: None,
-            output_folder: error_output,
         }));
         if let Some(waker) = error_waker {
             waker();

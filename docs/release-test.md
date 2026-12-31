@@ -42,8 +42,8 @@ and timings. Use invented/public-domain audio only.
 - [ ] Record 2 min with a USB headset; select it in the microphone menu.
 - [ ] The microphone menu opens over Step 2 without moving it; clicking
       elsewhere or pressing Escape closes it.
-- [ ] Show details on the Record tab: the log appears below Privacy and never
-      covers the Start/Stop button. Test this at 100% and 150% scaling and in
+- [ ] Log during a recording: the log replaces the middle of the window, and
+      the Pause and Stop buttons stay. Test this at 100% and 150% scaling and in
       the 600–678 pt short-window layouts.
 - [ ] If an earlier build left `recording_*.pcm` and `.json` files in
       `%LOCALAPPDATA%\EasyScribe\recordings`, the next launch offers to recover

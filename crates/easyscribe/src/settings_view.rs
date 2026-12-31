@@ -6,7 +6,7 @@ use rune::{Color, Cursor, El, ScrollSpec, col, row, text};
 
 use crate::app::{AppState, SettingsTab};
 use crate::theme::{metric, type_};
-use crate::widgets::{ButtonKind, button, checkbox};
+use crate::widgets::{ButtonKind, button, switch};
 
 pub fn settings_overlay(s: &AppState) -> El {
     let t = &s.theme;
@@ -25,7 +25,7 @@ pub fn settings_overlay(s: &AppState) -> El {
         .pt(22.0)
         .pb(22.0)
         .gap(14.0)
-        .child(text("Settings").font(type_::DIALOG_TITLE).color(t.ink))
+        .child(text("Settings").font(type_::HEADING).color(t.ink))
         .min_h(0.0)
         .shrink()
         .child(tab_switch(s))
@@ -67,6 +67,7 @@ fn tab_switch(s: &AppState) -> El {
     let t = &s.theme;
     let mut container = row()
         .key("settings-tabs")
+        .role("tablist")
         .h(38.0)
         .radius(metric::RADIUS_MD)
         .fill(t.surface_alt)
@@ -80,8 +81,9 @@ fn tab_switch(s: &AppState) -> El {
         let selected = s.settings_tab == tab;
         let segment = row()
             .key(key)
-            .role("button")
+            .role("tab")
             .label(label)
+            .checked(selected)
             .h(30.0)
             .px(16.0)
             .radius(8.0)
@@ -116,11 +118,14 @@ fn agents_tab(s: &AppState) -> El {
         .gap(10.0)
         .center_y()
         .child(
-            checkbox(t, on, true, t.teal, t.teal_hover, |s: &mut AppState| {
-                s.toggle_agent_access()
-            })
-            .key("agent-access-checkbox")
-            .label("Let AI agents use EasyScribe"),
+            switch(
+                t,
+                "Let AI agents use EasyScribe",
+                on,
+                true,
+                AppState::toggle_agent_access,
+            )
+            .key("agent-access-checkbox"),
         )
         .child(
             text("Let AI agents use EasyScribe")
@@ -197,7 +202,7 @@ fn agents_tab(s: &AppState) -> El {
                         text(s.agent_command())
                             .font(type_::MONO)
                             .color(t.ink)
-                            .wrap()
+                            .wrap_anywhere()
                             .selectable(true),
                     ),
             )
@@ -276,7 +281,7 @@ fn privacy_tab(s: &AppState) -> El {
                 .padding(10.0)
                 .px(12.0)
                 .child(
-                    text("EasyScribe works fully offline. It never connects to the internet,\nand it blocks any attempt to do so. Nothing is uploaded, shared\nor tracked. There are no accounts, analytics or update checks.")
+                    text("EasyScribe works fully offline. It never connects to the internet. Nothing is uploaded, shared or tracked. There are no accounts, analytics or update checks.")
                         .font(type_::BODY)
                         .color(t.green_ink)
                         .wrap(),
@@ -293,7 +298,7 @@ fn privacy_tab(s: &AppState) -> El {
                 .child(rows),
         )
         .child(
-            text("To remove everything, delete the transcripts you made and the\nEasyScribe folder. Nothing is stored anywhere else.")
+            text("To remove everything, delete the transcripts you made and the EasyScribe folder. Nothing is stored anywhere else.")
                 .font(type_::BODY)
                 .color(t.muted)
                 .wrap(),
@@ -311,10 +316,7 @@ fn tab_buttons(s: &AppState) -> El {
             } else {
                 "Copy setup"
             },
-            ButtonKind::Secondary,
-            150.0,
-            36.0,
-            type_::SMALL,
+            ButtonKind::Plain,
             true,
             |_: &mut AppState| {},
         )
@@ -326,10 +328,7 @@ fn tab_buttons(s: &AppState) -> El {
         SettingsTab::Privacy => button(
             t,
             "Open logs folder",
-            ButtonKind::Secondary,
-            150.0,
-            36.0,
-            type_::SMALL,
+            ButtonKind::Plain,
             true,
             |s: &mut AppState| s.open_logs_folder(),
         ),
@@ -347,10 +346,7 @@ fn close_button(s: &AppState) -> El {
     button(
         &s.theme,
         "Close",
-        ButtonKind::Teal,
-        100.0,
-        36.0,
-        type_::SMALL,
+        ButtonKind::Plain,
         true,
         |s: &mut AppState| s.close_settings(),
     )
