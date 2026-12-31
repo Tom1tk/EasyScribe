@@ -254,7 +254,13 @@ fn privacy_tab(s: &AppState) -> El {
                         .color(t.ink)
                         .w(150.0),
                 )
-                .child(text(body).font(type_::BODY).color(t.muted).grow(1.0).wrap()),
+                .child(
+                    text(body)
+                        .font(type_::BODY)
+                        .color(t.muted)
+                        .grow(1.0)
+                        .wrap_anywhere(),
+                ),
         );
     }
 
@@ -312,7 +318,7 @@ fn tab_buttons(s: &AppState) -> El {
             true,
             |_: &mut AppState| {},
         )
-        .on_press_tx(|s: &mut AppState, tx| {
+        .on_press(|s: &mut AppState, tx: &mut rune::Tx| {
             tx.copy(s.agent_config());
             s.settings_copied = true;
         })

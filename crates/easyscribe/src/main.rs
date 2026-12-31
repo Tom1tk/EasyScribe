@@ -151,7 +151,7 @@ fn main() {
     let height = initial_height();
     WINDOW_HEIGHT_BITS.store(height.to_bits(), Ordering::Relaxed);
     let spec = AppSpec {
-        title: concat!("EasyScribe ", env!("CARGO_PKG_VERSION")),
+        title: concat!("EasyScribe ", env!("CARGO_PKG_VERSION")).into(),
         size: (900.0, height),
         min_size: Some((760.0, 600.0)),
         init,
