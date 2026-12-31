@@ -1,4 +1,4 @@
-//! Crash recovery for raw microphone recordings, ported from `src/recovery.py`.
+//! Crash recovery for raw microphone recordings.
 //!
 //! The recorder writes int16 PCM plus a JSON sidecar (`samples_written` lets
 //! recovery drop a torn final write). Declining recovery keeps both files;

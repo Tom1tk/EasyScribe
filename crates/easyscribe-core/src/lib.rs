@@ -1,4 +1,4 @@
-//! EasyScribe core: all non-UI behaviour, ported from the Python v3.2.3 app.
+//! EasyScribe core: all non-UI behaviour.
 //!
 //! The UI crate owns no domain logic. Everything here is testable headlessly.
 

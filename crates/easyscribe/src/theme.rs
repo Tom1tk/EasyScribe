@@ -1,6 +1,4 @@
-//! The v3.2.3 palette, type scale and shared metrics, translated to Rune.
-//!
-//! Every value here comes from `REFERENCE_UI.md` §3. The light theme is fixed:
+//! The palette, type scale and shared metrics. The light theme is fixed:
 //! the product has no dark mode, so no OS appearance is consulted.
 
 use rune::Color;

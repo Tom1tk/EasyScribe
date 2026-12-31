@@ -1,8 +1,4 @@
 //! Presentation helpers and output naming rules shared by the UI and tests.
-//!
-//! These mirror the small formatting functions in `src/gui.py` exactly
-//! (`_shorten`, `_fmt_size`, `_fmt_minutes`, `_fmt_took`, `_plural`, timer),
-//! so the visible copy cannot drift from the oracle.
 
 use std::path::{Path, PathBuf};
 

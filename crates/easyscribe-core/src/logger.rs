@@ -1,4 +1,4 @@
-//! Rotating file logging, ported from `src/logger.py`.
+//! Rotating file logging.
 //!
 //! One `EasyScribe_YYYYMMDD_HHMMSS.log` per run in the install's `logs/`
 //! folder; the ten newest are kept. Logs contain file names and progress,

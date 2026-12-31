@@ -1,4 +1,4 @@
-//! Speaker diarization and its time estimate, ported from `src/diarizer.py`.
+//! Speaker diarization and its time estimate.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};

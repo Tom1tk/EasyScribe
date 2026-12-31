@@ -571,14 +571,14 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs the development models and EasyScribe/tests/data/test_speech.wav"]
+    #[ignore = "needs the development models and a speech WAV in EASYSCRIBE_TEST_SPEECH"]
     fn long_silence_gate_preserves_the_transcript() {
         let base = Paths::at(crate::config::dev_base_dir()).expect("paths");
         let source = std::env::var_os("EASYSCRIBE_TEST_SPEECH")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| {
                 std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../../EasyScribe/tests/data/test_speech.wav")
+                    .join("../../assets/selftest_speech.wav")
             });
         if !source.is_file() || !base.vad_model.is_file() || !base.whispercpp_model.is_file() {
             return;

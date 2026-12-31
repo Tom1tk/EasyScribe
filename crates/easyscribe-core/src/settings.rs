@@ -1,6 +1,6 @@
 //! Remembered choices, stored as JSON in `recordings/settings.json`.
 //! A missing or broken file means "use the defaults"; unknown keys survive a
-//! save, exactly as the Python implementation preserves them.
+//! save.
 
 use std::path::{Path, PathBuf};
 

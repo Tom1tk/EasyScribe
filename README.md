@@ -142,7 +142,7 @@ After a pause, the next block starts here.
 | "Name the speakers" is grey | The speaker models are missing from the runtime cache. Download the `.exe` again. |
 | No microphones in the list | Check your microphone in the Windows sound settings. |
 | Antivirus flags the `.exe` | Unsigned single-file apps are sometimes flagged by mistake. Add an exclusion only for a file downloaded from this project's Releases page. |
-| Transcription is slow | File transcription uses the GPU through Vulkan when the driver supports it; on the CPU it is slower than the Python release. Close other large apps, or use a shorter recording. **Show details** shows the engine and thread count. |
+| Transcription is slow | File transcription uses the GPU through Vulkan when the driver supports it; the CPU is slower. Close other large apps, or use a shorter recording. **Show details** shows the engine and thread count. |
 | An unfinished recording is found at startup | Choose **Yes** to rebuild it as a `.wav`; the raw audio is kept if you choose **No**. |
 
 ---
@@ -216,11 +216,11 @@ scripts/build-windows.ps1      Local single-exe build
 .github/workflows/rune.yml     Linux tests and Windows check
 .github/workflows/rune-release.yml
                                Windows pre-release build
-docs/rewrite/                  Behaviour, UI and packaging reference specs
+docs/                          Agent API and the release test checklist
 models/ whispercpp/            Development model folders (ignored by git)
 ```
 
-The Python v3.2.3 tree remains the behavioural oracle; it is not part of the Rust build.
+The Python app (up to v3.2.3) is in the git history under its release tags.
 
 ## Building
 

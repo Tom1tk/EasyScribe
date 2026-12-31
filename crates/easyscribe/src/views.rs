@@ -1,8 +1,5 @@
 //! The complete Rune view: Files, Record, activity/results, naming, details and
 //! the Settings overlay. It is a pure function of [`AppState`].
-//!
-//! Layout follows `docs/rewrite/REFERENCE_UI.md`: 24 px gutter, 12 px card gap,
-//! white 14-radius cards, 18 px inner padding, feature colours per task.
 
 use rune::{Color, Cursor, Cx, El, ScrollSpec, Shape, col, el, row, text, text_input};
 

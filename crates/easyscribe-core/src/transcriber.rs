@@ -1,5 +1,5 @@
 //! File transcription orchestration: engine selection, VAD segmentation,
-//! diarization, transcript writing. Ported from `src/transcriber.py`.
+//! diarization, transcript writing.
 
 use std::path::Path;
 use std::sync::Arc;

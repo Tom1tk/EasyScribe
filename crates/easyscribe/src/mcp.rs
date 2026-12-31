@@ -1,7 +1,7 @@
 //! `EasyScribe.exe --mcp`: the agent server, with no window.
 //!
 //! An AI app starts this process and talks MCP over stdin/stdout (see
-//! `docs/rewrite/AGENT_API.md`). It shares the install, settings and logs
+//! `docs/AGENT_API.md`). It shares the install, settings and logs
 //! with the window, keeps its temporary files in its own folder, and never
 //! shows a dialog: problems are reported to the agent instead.
 

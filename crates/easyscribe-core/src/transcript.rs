@@ -1,5 +1,4 @@
-//! Transcript formatting and speaker assignment. This is a line-for-line port
-//! of the pure helpers in Python's `transcriber.py` and `diarizer.py`.
+//! Transcript formatting and speaker assignment.
 
 use std::collections::HashMap;
 use std::io::Write;

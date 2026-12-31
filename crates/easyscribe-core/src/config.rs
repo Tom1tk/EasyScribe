@@ -1,4 +1,4 @@
-//! Application paths and constants. Mirrors `src/config.py` of v3.2.3.
+//! Application paths and constants.
 //!
 //! Release builds run from an extracted payload directory; development builds
 //! run from the repository root. `EASYSCRIBE_BASE_DIR` overrides both, which
@@ -22,7 +22,7 @@ pub const SUPPORTED_EXTENSIONS: &[&str] = &[
     "mp4", "mkv", "mov", "avi", "webm", "mp3", "wav", "m4a", "flac", "ogg", "opus", "aac",
 ];
 
-/// One thread per physical core, clamped to 4..=8, as the Python app does.
+/// One thread per physical core, clamped to 4..=8.
 pub fn num_threads() -> usize {
     // A hidden diarization worker receives the parent's thread count. Honor it
     // so the child uses the same budget as the process that spawned it.
@@ -241,7 +241,7 @@ fn discover_base_dir() -> PathBuf {
         .to_path_buf()
 }
 
-/// The user's Documents folder, with the same fallback the Python app uses.
+/// The user's Documents folder, or a fallback.
 pub fn default_recordings_dir() -> PathBuf {
     let documents = dirs::document_dir()
         .filter(|p| p.is_dir())

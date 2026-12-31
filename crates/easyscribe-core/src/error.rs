@@ -1,5 +1,4 @@
-//! Error types. The variants mirror the Python exceptions so the UI can show
-//! the same plain-language messages and make the same decisions.
+//! Error types. The UI turns each variant into a plain-language message.
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

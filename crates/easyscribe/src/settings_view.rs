@@ -1,6 +1,6 @@
 //! The Settings window: an "AI agents" tab (agent access and how to connect)
 //! and the "Privacy" tab (where data is saved). It replaces the old Privacy
-//! overlay and keeps its card style. See `docs/rewrite/AGENT_API.md`.
+//! overlay and keeps its card style. See `docs/AGENT_API.md`.
 
 use rune::{Color, Cursor, El, ScrollSpec, col, row, text};
 

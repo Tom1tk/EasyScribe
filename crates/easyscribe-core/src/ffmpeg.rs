@@ -1,6 +1,5 @@
-//! Audio extraction and probing through ffmpeg/ffprobe, ported from
-//! `src/ffmpeg_wrapper.py`. The exact command-line arguments and the
-//! `-protocol_whitelist file` restriction are part of the offline guarantee.
+//! Audio extraction and probing through ffmpeg/ffprobe. The
+//! `-protocol_whitelist file` restriction is part of the offline guarantee.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};

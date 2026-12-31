@@ -1,21 +1,13 @@
 # Clean-PC acceptance test (Windows 10/11 x64)
 
-Run on a clean Windows 10 or 11 PC, or a VM with a snapshot. Record pass/fail
-and timings in `REWRITE_STATUS.md`. Use invented/public-domain audio only.
-
-For the v4 audit handoff, start with
-`docs/rewrite/WINDOWS_AUDIT_HANDOFF.md`: it records how to build a fresh exe
-from `rune-rewrite`, the fixed-file and A–F GPU matrices, and the exact results
-template. This checklist is the clean-PC portion of that handoff.
+Run on a clean Windows 10 or 11 PC, or a VM with a snapshot. Note pass/fail
+and timings. Use invented/public-domain audio only.
 
 ## 0. Preconditions
 
 - 64-bit Windows 10/11, x86-64 CPU with AVX2, FMA, F16C and BMI2.
-- Download a fresh audit build from a commit at or after the logging fix
-  (`fix: keep cold-start timings and selftest steps in the log`) and its
-  `.sha256` from the draft pre-release; verify the hash with `Get-FileHash`.
-  Do not use the older `v4.0.1` pre-release or the first `9af1e4b` audit
-  build; both predate fixes.
+- Download the build and its `.sha256` from the draft release; verify the hash
+  with `Get-FileHash`.
 - Do not install anything system-wide. Keep a snapshot before the first run.
 
 ## 1. Unpack
@@ -93,18 +85,10 @@ template. This checklist is the clean-PC portion of that handoff.
 - [ ] `EASYSCRIBE_WHISPER_CPU=1`: the log says CPU was forced and transcription
       matches the GPU text.
 
-## 7. Speed comparison (the gate for replacing v3.2.3)
+## 7. Speed comparison
 
-Use the same 5–10 min invented-content WAV on one real PC:
-
-- [ ] v3.2.3 with GPU (default).
-- [ ] v3.2.3 with CPU (`whisper_gpu_disabled_for` set, or no Vulkan driver).
-- [ ] Fresh audit build (`v4.0.3`) with GPU (default).
-- [ ] Fresh audit build (`v4.0.3`) with CPU (`EASYSCRIBE_WHISPER_CPU=1`).
-
-Record wall time and the timings block for each in `REWRITE_STATUS.md`.
-Pass: rust CPU is within 10% of v3.2.3 CPU, and rust GPU is within 10% of
-v3.2.3 GPU.
+Use the same 5-10 min invented-content WAV on one real PC, on the GPU and on
+the CPU, against the previous release. Pass: neither is more than 10% slower.
 
 ## 8. Diarization and Stop
 

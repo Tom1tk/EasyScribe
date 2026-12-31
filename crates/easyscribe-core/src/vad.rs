@@ -1,4 +1,4 @@
-//! Shared VAD tuning and segment-bound helpers, ported from `src/vad.py`.
+//! Shared VAD tuning and segment-bound helpers.
 //! The actual Silero model runs through `sherpa_engine`; the padding rules
 //! live here so file and live mode can never drift apart.
 

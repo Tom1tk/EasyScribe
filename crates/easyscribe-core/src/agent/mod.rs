@@ -2,7 +2,7 @@
 //! over stdin/stdout so AI apps on this computer can use EasyScribe like a
 //! person does. Nothing here opens a network connection (Rule 13).
 //!
-//! See `docs/rewrite/AGENT_API.md`.
+//! See `docs/AGENT_API.md`.
 
 mod jobs;
 mod protocol;

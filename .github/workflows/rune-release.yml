@@ -311,7 +311,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: whispercpp\ggml-large-v3-turbo-q5_0.bin
-          # Rune-specific key: the Python release caches the same file under
+          # The key differs from older releases, which cached the same file under
           # models\ with a different path, and sharing its key would restore
           # the file into the wrong directory (or miss it).
           key: rune-ggml-large-v3-turbo-q5_0-v1
@@ -393,7 +393,7 @@ jobs:
       # whisper-cli is the proven file-transcription engine from v3.2.3. It is
       # built with Vulkan so the GPU is used when a driver exists, and it runs
       # as a child process so a driver crash cannot take the app down. The
-      # build is cached with the same key the Python release uses.
+      # build is cached.
       - name: Cache whisper.cpp Vulkan build
         id: whispercpp-cache
         uses: actions/cache/restore@v4

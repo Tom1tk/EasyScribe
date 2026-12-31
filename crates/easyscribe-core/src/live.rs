@@ -1,6 +1,5 @@
 //! Live microphone transcription: Silero VAD chunks a microphone queue, a
 //! decoder thread turns each chunk into text through the shared recognizer.
-//! Ported from `src/live_transcriber.py`.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};

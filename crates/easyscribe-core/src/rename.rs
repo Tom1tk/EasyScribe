@@ -1,4 +1,4 @@
-//! The Name box's file operations, ported from `src/rename.py`.
+//! The Name box's file operations.
 //!
 //! A recording's files share its stem (`<stem>.wav`, `<stem>.txt`,
 //! `<stem> (best quality).txt`, ...). They are renamed together: either every

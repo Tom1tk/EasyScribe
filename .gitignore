@@ -1,22 +1,4 @@
-# Python
-__pycache__/
-*.py[cod]
-*.pyo
-*.pyd
-.Python
-*.egg
-*.egg-info/
-dist/
-build/
-.eggs/
-
-# Virtual environment
-venv/
-env/
-.venv/
-
-# PyInstaller
-*.spec.bak
+# Local build output
 dist/
 build/
 
@@ -35,9 +17,6 @@ tools/ffmpeg/
 logs/
 temp/
 
-# Test audio assets (large binaries — local only)
-tests/data/*.wav
-
 # IDE
 .vscode/
 .idea/
@@ -52,9 +31,6 @@ desktop.ini
 # Build artifacts
 *.zip
 *.tar.gz
-
-# ASR A/B test set (downloaded by tests/asr_ab/fetch.py)
-tests/asr_ab/data/
 
 # Rust build output
 /target/

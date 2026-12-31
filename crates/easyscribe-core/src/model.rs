@@ -53,7 +53,7 @@ pub struct SpeakerShare {
 }
 
 /// The internal status names the Python app sends to the UI. The UI maps
-/// these to plain-language titles and colours (see `REFERENCE_UI.md`).
+/// these to plain-language titles and colours.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
     Ready,
