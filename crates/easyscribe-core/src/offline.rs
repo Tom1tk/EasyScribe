@@ -1,13 +1,12 @@
 //! Offline guarantee.
 //!
-//! The Python app monkey-patched `socket` at startup. A Rust app has no
-//! interpreter-level socket layer to replace, so the guarantee is structural:
-//! the shipped app links no HTTP client, performs no DNS lookup and has no
-//! update check. This module sets the same opt-out environment variables and
+//! The guarantee is structural: the app links no HTTP client, performs no DNS
+//! lookup and has no update check. This module sets the same opt-out environment variables and
 //! exposes a source/dependency audit used by the test suite.
 //!
-//! The only subprocess that could reach the network is ffmpeg; it always runs
-//! with `-protocol_whitelist file` (see `ffmpeg.rs`).
+//! Two child programs contain network code. ffmpeg always runs with
+//! `-protocol_whitelist file` (see `ffmpeg.rs`), and openasr always runs with
+//! `--offline` on a model file that ships with the app (see `openasr.rs`).
 
 /// Opt-out signals honoured by common libraries. None ship with EasyScribe;
 /// this is defence in depth and keeps any future dependency from phoning home.

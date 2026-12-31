@@ -1,8 +1,7 @@
 //! Local copy of sherpa-rs 0.6.8's `Diarize` with configurable thread counts.
 //!
 //! Upstream hardcodes `num_threads: 1` for both the segmentation and embedding
-//! models. That made "Find speakers" several times slower than the Python app,
-//! which passed the machine's thread count to both. This wrapper keeps the
+//! models, which makes "Find speakers" several times slower. This wrapper keeps the
 //! public behaviour (same clustering values, same progress callback) but sets
 //! `num_threads` on both native model configs.
 //!

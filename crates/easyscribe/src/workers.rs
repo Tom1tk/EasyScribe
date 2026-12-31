@@ -11,7 +11,7 @@ use easyscribe_core::diarizer::SpeakerNaming;
 use easyscribe_core::live::{self, LiveEvent};
 use easyscribe_core::mic::MicRecorder;
 use easyscribe_core::{
-    CancelToken, Error, Paths, PauseToken, Reporter, Segment, audio, ffmpeg, outputs, transcriber,
+    CancelToken, Error, Paths, PauseToken, Reporter, Segment, ffmpeg, outputs, transcriber,
 };
 use rune::Waker;
 
@@ -566,9 +566,4 @@ pub fn spawn_find_speakers(
             waker();
         }
     }
-}
-
-#[allow(dead_code)]
-fn _duration(path: &std::path::Path) -> Option<f64> {
-    audio::wav_duration(path).ok()
 }

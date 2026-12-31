@@ -452,7 +452,6 @@ dependencies = [
  "rfd",
  "rodio",
  "rune",
- "serde",
  "serde_json",
  "tempfile",
  "winres",
@@ -488,14 +487,7 @@ dependencies = [
 name = "easyscribe-pack"
 version = "4.0.3"
 dependencies = [
- "chrono",
  "easyscribe-core",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "uuid",
- "zip",
 ]
 
 [[package]]

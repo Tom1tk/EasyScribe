@@ -52,8 +52,7 @@ pub struct SpeakerShare {
     pub share: f64,
 }
 
-/// The internal status names the Python app sends to the UI. The UI maps
-/// these to plain-language titles and colours.
+/// What a job is doing. The UI maps these to plain-language titles and colours.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
     Ready,
@@ -73,7 +72,7 @@ pub enum Status {
 }
 
 impl Status {
-    /// The wire name used by logs and the Python app.
+    /// The name used by logs and agents.
     pub fn name(self) -> &'static str {
         match self {
             Status::Ready => "Ready",

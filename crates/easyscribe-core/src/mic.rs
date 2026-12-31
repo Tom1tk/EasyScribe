@@ -1,5 +1,4 @@
 //! Microphone capture, crash-safe PCM writing and level metering.
-//! The Python app used sounddevice + a writer thread; this is the cpal port.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -19,7 +18,6 @@ use crate::report::PauseToken;
 use crate::{Error, Result};
 
 pub const PCM_SAMPLE_RATE: u32 = 16_000;
-pub const CHUNK_SAMPLES: usize = 512;
 const FSYNC_EVERY: u64 = 50;
 const VAD_QUEUE_CHUNKS: usize = 60 * 16_000 / 512;
 
@@ -176,10 +174,6 @@ impl MicRecorder {
     /// so it stops while capture is paused and always matches the WAV length.
     pub fn recorded_seconds(&self) -> f64 {
         self.samples_written.load(Ordering::SeqCst) as f64 / PCM_SAMPLE_RATE as f64
-    }
-
-    pub fn is_recording(&self) -> bool {
-        self.stream.is_some()
     }
 
     /// Start capturing. `device_name == None` means the system default.
@@ -406,8 +400,8 @@ impl MicRecorder {
                     "The raw audio could not be written: {error}"
                 )));
             }
-            // Keep the valid part of the recording. Python still converts the
-            // PCM after a writer error, and a partial WAV is better than none.
+            // Keep the valid part of the recording: a partial WAV is better
+            // than none.
             log::warn!(
                 "PCM writer stopped after {written} samples ({error}); saving the partial recording"
             );
@@ -815,99 +809,4 @@ fn write_sidecar(json_path: &Path, samples_written: u64) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn queue_drops_newest_when_full() {
-        let q = AudioQueue::new(1);
-        q.push_drop_newest(vec![1.0]);
-        assert!(!q.dropped());
-        q.push_drop_newest(vec![2.0]);
-        assert!(q.dropped());
-        assert_eq!(q.try_pop(), Some(vec![1.0]));
-        assert_eq!(q.try_pop(), None);
-    }
-
-    #[test]
-    fn stop_writes_the_recording_to_the_chosen_folder() {
-        let dir = tempfile::tempdir().unwrap();
-        let work = dir.path().join("work");
-        let dest = dir.path().join("dest");
-        std::fs::create_dir_all(&work).unwrap();
-        let stem = "recording_20260101_000000";
-        let pcm_path = work.join(format!("{stem}.pcm"));
-        let json_path = work.join(format!("{stem}.json"));
-        let samples: Vec<i16> = (0..1600).map(|i| (i % 100) as i16).collect();
-        let mut raw = Vec::with_capacity(samples.len() * 2);
-        for sample in &samples {
-            raw.extend_from_slice(&sample.to_le_bytes());
-        }
-        std::fs::write(&pcm_path, raw).unwrap();
-        std::fs::write(
-            &json_path,
-            serde_json::to_string(&RecordingMetadata {
-                sample_rate: PCM_SAMPLE_RATE,
-                channels: 1,
-                bit_depth: 16,
-                samples_written: samples.len() as u64,
-            })
-            .unwrap(),
-        )
-        .unwrap();
-
-        let mut recorder = MicRecorder::new();
-        recorder.pcm_path = Some(pcm_path.clone());
-        recorder.json_path = Some(json_path.clone());
-        recorder.samples_written = Arc::new(AtomicU64::new(samples.len() as u64));
-        recorder.session_stem = Some(stem.into());
-
-        // This also guards the Windows-only `sync_all` failure: the WAV must
-        // be reopened for writing before FlushFileBuffers.
-        let wav = recorder
-            .stop(true, Some(&dest))
-            .unwrap()
-            .expect("the recording should be converted");
-        assert_eq!(wav.parent(), Some(dest.as_path()));
-        assert!(!pcm_path.exists());
-        assert!(!json_path.exists());
-        let reader = hound::WavReader::open(&wav).unwrap();
-        assert_eq!(reader.spec().channels, 1);
-        assert_eq!(reader.spec().sample_rate, PCM_SAMPLE_RATE);
-        assert_eq!(reader.duration() as usize, samples.len());
-    }
-
-    #[test]
-    fn stop_before_any_audio_discards_the_empty_pair() {
-        let dir = tempfile::tempdir().unwrap();
-        let work = dir.path().join("work");
-        let dest = dir.path().join("dest");
-        std::fs::create_dir_all(&work).unwrap();
-        let stem = "recording_20260101_000000";
-        let pcm_path = work.join(format!("{stem}.pcm"));
-        let json_path = work.join(format!("{stem}.json"));
-        std::fs::write(&pcm_path, []).unwrap();
-        std::fs::write(
-            &json_path,
-            serde_json::to_string(&RecordingMetadata {
-                sample_rate: PCM_SAMPLE_RATE,
-                channels: 1,
-                bit_depth: 16,
-                samples_written: 0,
-            })
-            .unwrap(),
-        )
-        .unwrap();
-
-        let mut recorder = MicRecorder::new();
-        recorder.pcm_path = Some(pcm_path.clone());
-        recorder.json_path = Some(json_path.clone());
-        recorder.samples_written = Arc::new(AtomicU64::new(0));
-        recorder.session_stem = Some(stem.into());
-        let result = recorder.stop(true, Some(&dest)).unwrap();
-        assert!(result.is_none());
-        assert!(!pcm_path.exists());
-        assert!(!json_path.exists());
-        assert!(!dest.exists());
-    }
-}
+mod tests;

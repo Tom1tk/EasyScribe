@@ -124,8 +124,8 @@ impl Settings {
 
     fn save(&mut self, key: &str, value: Option<Value>) -> Result<()> {
         // Workers write other keys through their own `Settings` instance
-        // (speaker speed, a failed GPU). Reload before merging so a folder
-        // change cannot clobber those values, matching `settings._save`.
+        // (speaker speed). Reload before merging so a folder change cannot
+        // clobber those values.
         let mut data = std::fs::read_to_string(&self.path)
             .ok()
             .and_then(|text| serde_json::from_str::<Value>(&text).ok())

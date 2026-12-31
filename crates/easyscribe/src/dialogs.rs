@@ -1,8 +1,7 @@
 //! Native file/folder pickers and message dialogs.
 //!
-//! File/folder selection uses Rusty File Dialog. On Windows and macOS it is
-//! the same native dialog family as the Python app; on Linux it uses the
-//! desktop portal. Headless tests never call these functions.
+//! File/folder selection uses Rusty File Dialog. It opens the
+//! system's own dialogs; on Linux through the desktop portal. Headless tests never call these functions.
 
 use std::path::{Path, PathBuf};
 

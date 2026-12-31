@@ -115,8 +115,7 @@ where
     Ok(())
 }
 
-/// Load a WAV as mono `f32` samples, using the same integer scaling as the
-/// Python app (`/32768`, `/2147483648`).
+/// Load a WAV as mono `f32` samples in `-1.0..=1.0`.
 pub fn load_wav_float32(path: &Path) -> Result<(Vec<f32>, u32)> {
     let mut reader = hound::WavReader::open(path)?;
     let spec = reader.spec();

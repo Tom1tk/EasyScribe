@@ -155,8 +155,8 @@ pub fn speaker_transcript(
     reporter.status(Status::IdentifyingSpeakers);
     let engine = DiarizationEngine::new(paths.clone());
     let (turns, compute_seconds) = diarize_in_child(paths, audio_path, cancel, reporter.clone())?;
-    // An empty result is a valid "one unnamed speaker" case, exactly as in
-    // Python: assign_speakers falls back to SPEAKER_00 and the labelled
+    // An empty result is a valid "one unnamed speaker" case:
+    // assign_speakers falls back to SPEAKER_00 and the labelled
     // transcript is still written. Do not fail Find Speakers here.
     // Only the native compute time feeds the speed estimate. Process start,
     // model loading and WAV decoding are fixed costs the estimate models

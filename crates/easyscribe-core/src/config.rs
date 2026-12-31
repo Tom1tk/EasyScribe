@@ -14,7 +14,6 @@ pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const VAD_SAMPLE_RATE: u32 = 16_000;
 pub const VAD_CHUNK_SAMPLES: usize = 512;
 
-pub const NUM_THREADS_FALLBACK: usize = 4;
 pub const MIN_FREE_DISK_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAX_LOG_FILES: usize = 10;
 

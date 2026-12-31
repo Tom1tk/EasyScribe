@@ -72,7 +72,7 @@ impl AppState {
     }
 
     /// Swap the provisional paths for the extracted runtime, then run the
-    /// checks the Python app ran between config and the GUI.
+    /// checks that need it.
     pub(super) fn adopt_prepared(&mut self, prepared: payload::Prepared) {
         let paths = match Paths::for_runtime(prepared.runtime_dir, prepared.data_dir) {
             Ok(paths) => paths,

@@ -137,15 +137,6 @@ fn rotate(logs_dir: &Path) {
     }
 }
 
-/// The most recent log file, for the Privacy panel's "Open logs folder".
-pub fn newest_log(logs_dir: &Path) -> Option<std::path::PathBuf> {
-    std::fs::read_dir(logs_dir)
-        .ok()?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("log"))
-        .max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok())
-}
-
 /// Remove temporary WAV and JSON files and speech work folders, at startup and at exit.
 pub fn clean_temp_files(temp_dir: &Path) {
     let Ok(entries) = std::fs::read_dir(temp_dir) else {

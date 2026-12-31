@@ -1,7 +1,6 @@
 //! Cancellation and progress reporting shared by every long-running job.
 //!
-//! The Python app used a `threading.Event` and three callbacks. Rust workers
-//! get the same shape: a cloneable token plus a `Reporter` trait. The UI
+//! Workers get a cloneable token plus a `Reporter`. The UI
 //! implements the reporter by sending events over a channel; tests use the
 //! recording reporter below.
 
@@ -66,10 +65,6 @@ pub trait Reporter: Send + Sync {
     fn status(&self, _status: Status) {}
     fn progress(&self, _fraction: f64) {}
     fn log(&self, _line: &str) {}
-    /// A short line shown beside the current status. Unlike `log`, this is
-    /// visible without opening the details panel; use it for the reason a
-    /// fallback or degraded path is active.
-    fn detail(&self, _text: &str) {}
 }
 
 /// A reporter that does nothing.

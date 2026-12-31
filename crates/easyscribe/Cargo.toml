@@ -13,7 +13,6 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "61abf8ebde4b0dd5e09f0
     "png", "retained-paint", "text-edit", "tt-hinting", "virtual-list", "wayland-csd-title",
     "wgsl-compiler", "x11",
 ] }
-serde = { workspace = true }
 serde_json = { workspace = true }
 hound = { workspace = true }
 log = { workspace = true }

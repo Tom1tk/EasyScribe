@@ -58,8 +58,7 @@ pub fn build_plain_transcript(segments: &[Segment], add_timestamps: bool) -> Str
         .join("\n\n")
 }
 
-/// Join diarized segments into a speaker-labelled transcript, following the
-/// same block rules as the Python implementation.
+/// Join diarized segments into a speaker-labelled transcript.
 pub fn build_diarized_transcript(
     assigned: &[AssignedSegment],
     speaker_map: &HashMap<String, String>,
@@ -233,7 +232,7 @@ pub fn extract_speaker_clip(
 }
 
 /// Copy a time range of an existing WAV verbatim (keeping channels, width and
-/// rate), as Python's `_extract_speaker_clip` does. Stream the requested
+/// rate). Stream the requested
 /// frames instead of loading the whole recording into memory.
 fn write_wav_slice(input: &Path, start: f64, end: f64, output: &Path) -> Result<()> {
     let mut reader = hound::WavReader::open(input)?;

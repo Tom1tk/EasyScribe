@@ -17,9 +17,8 @@ use crate::settings::Settings;
 use crate::transcript::speech_seconds;
 use crate::{Error, Paths, Reporter, Result};
 
-// Fitted against the Python multi-thread pipeline. Rust now passes the same
-// thread count to both native models again; re-fit these only from a real-PC
-// run of a fixed 10+ minute file, not from the 23 s CI fixture.
+// Re-fit these only from a real-PC run of a fixed 10+ minute file, not from
+// the 23 s CI fixture.
 pub const SEC_PER_AUDIO_SEC: f64 = 0.045;
 pub const SEC_PER_SPEECH_SEC: f64 = 0.165;
 pub const START_SECONDS: f64 = 3.0;

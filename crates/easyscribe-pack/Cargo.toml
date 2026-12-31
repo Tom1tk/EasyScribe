@@ -6,12 +6,3 @@ license.workspace = true
 
 [dependencies]
 easyscribe-core = { path = "../easyscribe-core", default-features = false }
-serde = { workspace = true }
-serde_json = { workspace = true }
-sha2 = { workspace = true }
-zip = { workspace = true }
-uuid = { workspace = true }
-chrono = { workspace = true }
-
-[dev-dependencies]
-tempfile = "3"

@@ -206,7 +206,7 @@ mod tests {
     }
 
     #[test]
-    fn sizes_match_python() {
+    fn sizes_are_readable() {
         assert_eq!(fmt_size(500), "500 bytes");
         assert_eq!(fmt_size(1536), "1.5 KB");
         assert_eq!(fmt_size(29_569_024), "28.2 MB");
@@ -214,7 +214,7 @@ mod tests {
     }
 
     #[test]
-    fn time_helpers_match_python() {
+    fn times_are_readable() {
         assert_eq!(fmt_minutes(59.0), "under 1 min");
         assert_eq!(fmt_minutes(27.0 * 60.0), "27 min");
         assert_eq!(fmt_took(372.4), "6 min 12 s");
