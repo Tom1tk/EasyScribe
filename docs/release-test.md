@@ -6,8 +6,8 @@ and timings. Use invented/public-domain audio only.
 ## 0. Preconditions
 
 - 64-bit Windows 10/11, x86-64 CPU with AVX2, FMA, F16C and BMI2.
-- Download the build and its `.sha256` from the draft release; verify the hash
-  with `Get-FileHash`.
+- Download the build from the draft release. Compare `Get-FileHash` with the SHA-256
+  that GitHub shows beside the file.
 - Do not install anything system-wide. Keep a snapshot before the first run.
 
 ## 1. Unpack

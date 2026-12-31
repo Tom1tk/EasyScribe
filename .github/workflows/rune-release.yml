@@ -494,16 +494,13 @@ jobs:
           # downloaded file slipped out of the keep list.
           if ($size -gt 400) { throw "The update exe is unexpectedly large: $size MB" }
           Write-Host ("Update exe: {0} ({1:N1} MB)" -f $out, $size)
-          $hash = (Get-FileHash $out -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  EasyScribe-update-$env:TAG.exe" | Set-Content -Encoding ascii "$out.sha256"
-          Get-Content "$out.sha256"
 
       - name: Attach the update exe to the release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release upload $env:TAG "dist\EasyScribe-update-$env:TAG.exe" "dist\EasyScribe-update-$env:TAG.exe.sha256" --clobber -R $env:GITHUB_REPOSITORY
+          gh release upload $env:TAG "dist\EasyScribe-update-$env:TAG.exe" --clobber -R $env:GITHUB_REPOSITORY
           if ($LASTEXITCODE -ne 0) { throw "Could not attach the update exe" }
 
       - name: Append the payload to the executable
@@ -540,9 +537,6 @@ jobs:
           if ($headers -notmatch '(?is)subsystem.*Windows GUI') {
             throw "The release executable was not linked as a Windows GUI application"
           }
-          $hash = (Get-FileHash $out -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  EasyScribe-$env:TAG.exe" | Set-Content -Encoding ascii "dist\EasyScribe-$env:TAG.exe.sha256"
-          Get-Content "dist\EasyScribe-$env:TAG.exe.sha256"
 
       - name: Extract the payload and run the native selftest
         shell: pwsh
@@ -619,7 +613,6 @@ jobs:
         run: |
           gh release upload $env:TAG `
             "dist\EasyScribe-$env:TAG.exe" `
-            "dist\EasyScribe-$env:TAG.exe.sha256" `
             --clobber -R $env:GITHUB_REPOSITORY
           if ($LASTEXITCODE -ne 0) { throw "Could not attach the full exe to the release" }
 
