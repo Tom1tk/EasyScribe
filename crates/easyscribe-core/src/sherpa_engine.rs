@@ -72,14 +72,45 @@ impl TranscriptionEngine {
         let recognizer = guard
             .as_mut()
             .ok_or_else(|| Error::ModelNotFound("speech model is not loaded".into()))?;
-        let result = recognizer.transcribe(VAD_SAMPLE_RATE, samples);
-        Ok(result.text.trim().to_owned())
+        let texts: Vec<String> = split_long(samples)
+            .into_iter()
+            .map(|part| {
+                let result = recognizer.transcribe(VAD_SAMPLE_RATE, part);
+                result.text.trim().to_owned()
+            })
+            .filter(|text| !text.is_empty())
+            .collect();
+        Ok(texts.join(" "))
     }
 
     /// Build a file-mode VAD detector.
     pub fn file_vad(&self) -> Result<SileroVad> {
         build_vad(&self.paths, 60.0)
     }
+}
+
+/// Cut audio at its quietest moments into parts Whisper can take: sherpa-onnx
+/// silently drops everything after 30 s, and the VAD can exceed its own limit
+/// when a speaker does not pause.
+fn split_long(mut samples: &[f32]) -> Vec<&[f32]> {
+    const RATE: usize = VAD_SAMPLE_RATE as usize;
+    const MAX: usize = 29 * RATE;
+    const SEARCH_FROM: usize = 20 * RATE;
+    const WINDOW: usize = RATE / 10;
+    let mut parts = Vec::new();
+    while samples.len() > MAX {
+        let energy = |window: &[f32]| window.iter().map(|s| s * s).sum::<f32>();
+        let quietest = samples[SEARCH_FROM..MAX]
+            .chunks_exact(WINDOW)
+            .enumerate()
+            .min_by(|(_, a), (_, b)| energy(a).total_cmp(&energy(b)))
+            .map_or(0, |(index, _)| index);
+        let (part, rest) = samples.split_at(SEARCH_FROM + quietest * WINDOW + WINDOW / 2);
+        parts.push(part);
+        samples = rest;
+    }
+    parts.push(samples);
+    parts
 }
 
 /// Build a Silero VAD detector with the shared tuning.
@@ -281,7 +312,18 @@ pub const PAD_SECONDS: f32 = VAD_PAD_SEC;
 
 #[cfg(test)]
 mod tests {
-    use super::SpeechGate;
+    use super::{SpeechGate, split_long};
+
+    #[test]
+    fn long_speech_is_cut_at_the_quiet_moment_without_losing_audio() {
+        let mut audio = vec![0.5_f32; 70 * 16_000];
+        audio[24 * 16_000..24 * 16_000 + 1_600].fill(0.0);
+        let parts = split_long(&audio);
+        assert_eq!(parts[0].len(), 24 * 16_000 + 800);
+        assert!(parts.iter().all(|part| part.len() <= 29 * 16_000));
+        assert_eq!(parts.concat(), audio);
+        assert_eq!(split_long(&audio[..16_000]).len(), 1);
+    }
 
     #[test]
     fn silence_never_opens_the_gate() {
