@@ -707,7 +707,8 @@ fn initial_height() -> f32 {
     }
     #[cfg(not(windows))]
     {
-        820.0
+        // Fits a small laptop under a menu bar and a dock.
+        720.0
     }
 }
 

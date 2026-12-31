@@ -307,6 +307,12 @@ fn prepare_with_progress_inner<F: FnMut(&str, f32)>(mut progress: F) -> Result<P
                 data_dir,
             });
         }
+        if let Some(runtime_dir) = installed_runtime(&exe) {
+            return Ok(Prepared {
+                runtime_dir,
+                data_dir,
+            });
+        }
         if cfg!(debug_assertions) {
             // Development checkout: models/assets live beside the Cargo project.
             return Ok(Prepared {
@@ -358,6 +364,20 @@ pub fn data_root_before_prepare() -> PathBuf {
         return crate::config::resolve_env_path(base);
     }
     data_root()
+}
+
+/// Mac and Linux packages install the models and tools as plain files, where
+/// `rune bundle` puts a package's resources.
+fn installed_runtime(exe: &Path) -> Option<PathBuf> {
+    let from_program = if cfg!(target_os = "macos") {
+        "Resources/runtime"
+    } else {
+        "share/easyscribe/runtime"
+    };
+    // `/usr/bin/easyscribe` can be reached through a link.
+    let exe = exe.canonicalize().ok()?;
+    let runtime = exe.parent()?.parent()?.join(from_program);
+    runtime.join("models").is_dir().then_some(runtime)
 }
 
 /// `%LOCALAPPDATA%\EasyScribe`, or a portable `EasyScribe-data` folder when

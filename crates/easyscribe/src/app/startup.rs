@@ -75,13 +75,13 @@ pub fn startup_error(paths: &Paths) -> Option<String> {
     if ffmpeg::validate_ffmpeg(paths).is_err() {
         if !paths.ffmpeg_bin.is_file() {
             errors.push(format!(
-                "ffmpeg.exe not found.\nExpected at: {}\n\nThe bundled ffmpeg folder may be missing.",
+                "ffmpeg not found.\nExpected at: {}\n\nThe bundled ffmpeg folder may be missing.",
                 paths.ffmpeg_bin.display()
             ));
         }
         if !paths.ffprobe_bin.is_file() {
             errors.push(format!(
-                "ffprobe.exe not found.\nExpected at: {}",
+                "ffprobe not found.\nExpected at: {}",
                 paths.ffprobe_bin.display()
             ));
         }

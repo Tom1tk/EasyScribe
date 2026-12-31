@@ -17,6 +17,15 @@ use rune::Waker;
 
 use crate::app::{Event, FileState, RecordMode, UiReporter};
 
+/// Where the system lets people turn the microphone on for apps.
+const MIC_PERMISSION: &str = if cfg!(windows) {
+    "Windows allows apps to use it (Settings, Privacy, Microphone)"
+} else if cfg!(target_os = "macos") {
+    "EasyScribe may use it (System Settings, Privacy & Security, Microphone)"
+} else {
+    "it is turned on in your sound settings"
+};
+
 #[derive(Clone, Debug)]
 pub struct BatchRequest {
     pub files: Vec<PathBuf>,
@@ -302,7 +311,8 @@ pub fn spawn_recording(
                     &tx,
                     &waker,
                     format!(
-                        "Could not record: {error}\nCheck that a microphone is connected, and that Windows allows apps to use it (Settings, Privacy, Microphone)."
+                        "Could not record: {error}\nCheck that a microphone is connected, and that {}.",
+                        MIC_PERMISSION
                     ),
                     true,
                     false,

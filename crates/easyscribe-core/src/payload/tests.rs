@@ -325,3 +325,22 @@ fn container_extracts_and_verifies() {
         zip::CompressionMethod::Stored
     );
 }
+
+/// The folders `rune bundle` makes: the program finds its files from there.
+#[cfg(not(windows))]
+#[test]
+fn an_installed_package_finds_its_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (exe, runtime) = if cfg!(target_os = "macos") {
+        ("Contents/MacOS/easyscribe", "Contents/Resources/runtime")
+    } else {
+        ("usr/bin/easyscribe", "usr/share/easyscribe/runtime")
+    };
+    let (exe, runtime) = (root.join(exe), root.join(runtime));
+    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    std::fs::write(&exe, "program").unwrap();
+    assert_eq!(installed_runtime(&exe), None);
+    std::fs::create_dir_all(runtime.join("models")).unwrap();
+    assert_eq!(installed_runtime(&exe), Some(runtime));
+}

@@ -32,7 +32,7 @@ pub fn check_name(name: &str) -> &'static str {
         return "A name cannot have these characters: \\ / : * ? \" < > |";
     }
     if reserved().is_match(name) || name.ends_with('.') {
-        return "Windows does not allow this name. Please choose another.";
+        return "Windows reserves this name. Please choose another.";
     }
     if name.chars().count() > MAX_NAME {
         return "Please use a shorter name (at most 120 characters).";

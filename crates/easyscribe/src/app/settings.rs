@@ -4,9 +4,13 @@ use easyscribe_core::{Paths, agent_copy, gpu, payload, settings::Settings};
 
 use super::*;
 
-/// This program's own path: the agent server command when there is no
-/// agent copy (a development build, or a copy that could not be made).
+/// This program's own path: the agent server command when there is no agent
+/// copy (Mac, Linux, a development build, or a copy that could not be made).
 pub(super) fn this_exe() -> PathBuf {
+    // A running AppImage is mounted in a temporary folder. This names the file.
+    if let Some(image) = std::env::var_os("APPIMAGE") {
+        return image.into();
+    }
     std::env::current_exe().unwrap_or_else(|_| PathBuf::from("EasyScribe.exe"))
 }
 
