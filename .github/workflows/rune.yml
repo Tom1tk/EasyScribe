@@ -23,7 +23,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/sherpa-rs
-          key: sherpa-rs-1.12.9-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          key: sherpa-rs-1.12.9-${{ runner.os }}
       - name: Force a fresh sherpa-onnx link check
         # Swatinem/rust-cache restores target/, including sherpa-rs-sys's
         # build-script output, but not the download cache the output points at.
@@ -33,7 +33,7 @@ jobs:
         # and panics if that folder does not exist yet (a clean build, e.g.
         # after a new stable Rust empties the cache).
         run: |
-          rm -rf target/debug/build/sherpa-rs-sys-* target/debug/.fingerprint/sherpa-rs-sys-*
+          cargo clean -p sherpa-rs-sys
           mkdir -p target/debug/deps
       - name: Tests
         # Rust 1.100's Cargo puts test binaries under target/debug/build/,
