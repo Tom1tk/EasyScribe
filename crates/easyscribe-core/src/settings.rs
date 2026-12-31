@@ -10,8 +10,6 @@ use crate::{Error, Result};
 
 const RECORDINGS_DIR_KEY: &str = "recordings_dir";
 const SPEAKER_SPEED_KEY: &str = "speaker_speed_factor";
-const GPU_DEVICE_KEY: &str = "whisper_gpu_device";
-const GPU_DISABLED_KEY: &str = "whisper_gpu_disabled_for";
 const AGENT_ACCESS_KEY: &str = "agent_access_enabled";
 
 #[derive(Debug, Clone)]
@@ -85,35 +83,6 @@ impl Settings {
     pub fn save_speaker_speed(&mut self, factor: f64) -> Result<()> {
         let rounded = (factor * 1000.0).round_ties_even() / 1000.0;
         self.save(SPEAKER_SPEED_KEY, Some(Value::from(rounded)))
-    }
-
-    /// The GPU index chosen for whisper.cpp, when the user has one.
-    pub fn load_gpu_device(&self) -> Option<i32> {
-        self.data
-            .get(GPU_DEVICE_KEY)?
-            .as_i64()
-            .and_then(|v| i32::try_from(v).ok())
-            .filter(|v| *v >= 0)
-    }
-
-    pub fn save_gpu_device(&mut self, device: Option<i32>) -> Result<()> {
-        self.save(GPU_DEVICE_KEY, device.map(Value::from))
-    }
-
-    /// The GPU identity that failed before, so later runs start on the CPU.
-    pub fn load_gpu_disabled_for(&self) -> Option<String> {
-        self.data
-            .get(GPU_DISABLED_KEY)?
-            .as_str()
-            .filter(|v| !v.is_empty())
-            .map(str::to_owned)
-    }
-
-    pub fn save_gpu_disabled_for(&mut self, identity: Option<&str>) -> Result<()> {
-        self.save(
-            GPU_DISABLED_KEY,
-            identity.map(|v| Value::String(v.to_owned())),
-        )
     }
 
     /// Whether the user lets AI agents use EasyScribe (`--mcp`). Off unless
@@ -219,24 +188,6 @@ mod tests {
         let path = dir.path().join("settings.json");
         std::fs::write(&path, r#"{"recordings_dir":"/definitely/not/here"}"#).unwrap();
         assert_eq!(Settings::load(&path).load_recordings_dir(), None);
-    }
-
-    #[test]
-    fn remembers_a_failed_gpu_and_a_chosen_device() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("settings.json");
-        let mut s = Settings::load(&path);
-        s.save_gpu_device(Some(1)).unwrap();
-        s.save_gpu_disabled_for(Some("GPU A|8589934592")).unwrap();
-        let s2 = Settings::load(&path);
-        assert_eq!(s2.load_gpu_device(), Some(1));
-        assert_eq!(
-            s2.load_gpu_disabled_for().as_deref(),
-            Some("GPU A|8589934592")
-        );
-        let mut s3 = s2;
-        s3.save_gpu_disabled_for(None).unwrap();
-        assert_eq!(Settings::load(&path).load_gpu_disabled_for(), None);
     }
 
     #[test]

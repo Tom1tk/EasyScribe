@@ -29,14 +29,41 @@ pub const FLAG_UPDATE: u16 = 1;
 
 /// Runtime paths the small update leaves out. Only large downloaded files
 /// belong here: their bytes stay the same between releases (CI pins each one
-/// by SHA-256). Files built in CI (the app, whisper-cli and its DLLs) can
+/// by SHA-256). Files built in CI (the app, openasr) can
 /// change on every build, so they always ship. The small models (VAD and
 /// diarization, about 33 MB) ship too, so an upstream change to one of them
 /// cannot stop the update from installing.
 pub const UPDATE_KEEP: &[&str] = &[
-    "models/whisper/",
+    "models/live/",
     "ffmpeg/",
-    "whispercpp/ggml-large-v3-turbo-q5_0.bin",
+    "openasr/cohere-transcribe-2.0-nano-q8_0.oasr",
+];
+
+/// The files every shipped runtime must contain.
+const RUNTIME_FILES: &[&str] = &[
+    "manifest.json",
+    "models/silero_vad.onnx",
+    "models/diarization/segmentation.onnx",
+    "models/diarization/embedding.onnx",
+    "models/live/en-ru-uk.tzf",
+    "models/live/silero_vad.onnx",
+    "openasr/cohere-transcribe-2.0-nano-q8_0.oasr",
+    "openasr/openasr.exe",
+    "openasr/vulkan-1.dll",
+    "openasr/vcruntime140.dll",
+    "openasr/vcruntime140_1.dll",
+    "openasr/msvcp140.dll",
+    "openasr/vcomp140.dll",
+    "ffmpeg/ffmpeg.exe",
+    "ffmpeg/ffprobe.exe",
+    "assets/EasyScribe.ico",
+    "assets/EasyScribe.png",
+    "assets/selftest_speech.wav",
+    "assets/selftest_speech.txt",
+    "licenses/THIRD-PARTY-NOTICES.txt",
+    "licenses/Vulkan-Loader-Apache-2.0.txt",
+    "licenses/Microsoft-VC-Redistributable.txt",
+    "LICENSE",
 ];
 
 /// Whether the small update leaves `path` out of its archive.
@@ -421,42 +448,11 @@ fn cache_complete(runtime: &Path, footer: &Footer) -> bool {
     required_files_present(runtime)
 }
 
-/// The files every shipped runtime must contain. Used both for a cache hit and
+/// Whether every [`RUNTIME_FILES`] entry is there. Used both for a cache hit and
 /// for a freshly extracted staging tree, so an incomplete archive is never
 /// marked complete and re-extracted forever.
 pub(crate) fn required_files_present(runtime: &Path) -> bool {
-    let required = [
-        "manifest.json",
-        "models/silero_vad.onnx",
-        "models/diarization/segmentation.onnx",
-        "models/diarization/embedding.onnx",
-        "models/whisper/turbo-encoder.int8.onnx",
-        "models/whisper/turbo-decoder.int8.onnx",
-        "models/whisper/turbo-tokens.txt",
-        "whispercpp/ggml-large-v3-turbo-q5_0.bin",
-        "whispercpp/whisper-cli.exe",
-        "whispercpp/whisper.dll",
-        "whispercpp/ggml.dll",
-        "whispercpp/ggml-base.dll",
-        "whispercpp/ggml-cpu.dll",
-        "whispercpp/ggml-vulkan.dll",
-        "whispercpp/vulkan-1.dll",
-        "whispercpp/vcruntime140.dll",
-        "whispercpp/vcruntime140_1.dll",
-        "whispercpp/msvcp140.dll",
-        "whispercpp/vcomp140.dll",
-        "ffmpeg/ffmpeg.exe",
-        "ffmpeg/ffprobe.exe",
-        "assets/EasyScribe.ico",
-        "assets/EasyScribe.png",
-        "assets/selftest_speech.wav",
-        "assets/selftest_speech.txt",
-        "licenses/THIRD-PARTY-NOTICES.txt",
-        "licenses/Vulkan-Loader-Apache-2.0.txt",
-        "licenses/Microsoft-VC-Redistributable.txt",
-        "LICENSE",
-    ];
-    required.iter().all(|rel| {
+    RUNTIME_FILES.iter().all(|rel| {
         std::fs::metadata(runtime.join(rel))
             .map(|metadata| metadata.is_file() && metadata.len() > 0)
             .unwrap_or(false)
@@ -1360,37 +1356,7 @@ pub(crate) mod tests {
         };
         let dir = tempfile::tempdir().unwrap();
         let runtime = dir.path().join("runtime");
-        for rel in [
-            "manifest.json",
-            "models/silero_vad.onnx",
-            "models/diarization/segmentation.onnx",
-            "models/diarization/embedding.onnx",
-            "models/whisper/turbo-encoder.int8.onnx",
-            "models/whisper/turbo-decoder.int8.onnx",
-            "models/whisper/turbo-tokens.txt",
-            "whispercpp/ggml-large-v3-turbo-q5_0.bin",
-            "whispercpp/whisper-cli.exe",
-            "whispercpp/whisper.dll",
-            "whispercpp/ggml.dll",
-            "whispercpp/ggml-base.dll",
-            "whispercpp/ggml-cpu.dll",
-            "whispercpp/ggml-vulkan.dll",
-            "whispercpp/vulkan-1.dll",
-            "whispercpp/vcruntime140.dll",
-            "whispercpp/vcruntime140_1.dll",
-            "whispercpp/msvcp140.dll",
-            "whispercpp/vcomp140.dll",
-            "ffmpeg/ffmpeg.exe",
-            "ffmpeg/ffprobe.exe",
-            "assets/EasyScribe.ico",
-            "assets/EasyScribe.png",
-            "assets/selftest_speech.wav",
-            "assets/selftest_speech.txt",
-            "licenses/THIRD-PARTY-NOTICES.txt",
-            "licenses/Vulkan-Loader-Apache-2.0.txt",
-            "licenses/Microsoft-VC-Redistributable.txt",
-            "LICENSE",
-        ] {
+        for rel in RUNTIME_FILES {
             let path = runtime.join(rel);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, b"x").unwrap();
@@ -1403,13 +1369,13 @@ pub(crate) mod tests {
         std::fs::write(runtime.join(RUNTIME_MARKER), marker.to_string()).unwrap();
         assert!(cache_complete(&runtime, &footer));
 
-        let gguf = runtime.join("whispercpp/ggml-large-v3-turbo-q5_0.bin");
-        std::fs::remove_file(&gguf).unwrap();
+        let model = runtime.join("openasr/cohere-transcribe-2.0-nano-q8_0.oasr");
+        std::fs::remove_file(&model).unwrap();
         assert!(!cache_complete(&runtime, &footer));
 
-        std::fs::write(&gguf, b"").unwrap();
+        std::fs::write(&model, b"").unwrap();
         assert!(!cache_complete(&runtime, &footer));
-        std::fs::write(&gguf, b"x").unwrap();
+        std::fs::write(&model, b"x").unwrap();
 
         let wrong_version = serde_json::json!({
             "payload_sha256": footer.cache_key().trim_start_matches("v1-"),
@@ -1490,42 +1456,11 @@ pub(crate) mod tests {
         assert_ne!(reader.finish().as_slice(), expected.as_slice());
     }
 
-    const RUNTIME_FILES: &[&str] = &[
-        "models/silero_vad.onnx",
-        "models/diarization/segmentation.onnx",
-        "models/diarization/embedding.onnx",
-        "models/whisper/turbo-encoder.int8.onnx",
-        "models/whisper/turbo-decoder.int8.onnx",
-        "models/whisper/turbo-tokens.txt",
-        "whispercpp/ggml-large-v3-turbo-q5_0.bin",
-        "whispercpp/whisper-cli.exe",
-        "whispercpp/whisper.dll",
-        "whispercpp/ggml.dll",
-        "whispercpp/ggml-base.dll",
-        "whispercpp/ggml-cpu.dll",
-        "whispercpp/ggml-vulkan.dll",
-        "whispercpp/vulkan-1.dll",
-        "whispercpp/vcruntime140.dll",
-        "whispercpp/vcruntime140_1.dll",
-        "whispercpp/msvcp140.dll",
-        "whispercpp/vcomp140.dll",
-        "ffmpeg/ffmpeg.exe",
-        "ffmpeg/ffprobe.exe",
-        "assets/EasyScribe.ico",
-        "assets/EasyScribe.png",
-        "assets/selftest_speech.wav",
-        "assets/selftest_speech.txt",
-        "licenses/THIRD-PARTY-NOTICES.txt",
-        "licenses/Vulkan-Loader-Apache-2.0.txt",
-        "licenses/Microsoft-VC-Redistributable.txt",
-        "LICENSE",
-    ];
-
     /// A payload folder with every required runtime file. `build` changes
     /// the bytes of the files CI builds, as a new release would.
     pub(crate) fn write_payload(root: &Path, build: &str) -> PathBuf {
         let payload = root.join(format!("payload-{build}"));
-        for rel in RUNTIME_FILES {
+        for rel in RUNTIME_FILES.iter().filter(|rel| **rel != "manifest.json") {
             let path = payload.join(rel);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             let body = if is_update_kept(rel) {
@@ -1570,7 +1505,7 @@ pub(crate) mod tests {
             pack_and_unpack(dir.path(), &runtime_root, &new, "4.0.4", true).unwrap();
         assert!(footer.is_update());
         assert!(cache_complete(&runtime, &footer));
-        for rel in RUNTIME_FILES {
+        for rel in RUNTIME_FILES.iter().filter(|rel| **rel != "manifest.json") {
             assert_eq!(
                 std::fs::read(runtime.join(rel)).unwrap(),
                 std::fs::read(new.join(rel)).unwrap(),
@@ -1584,13 +1519,13 @@ pub(crate) mod tests {
         let start = footer.payload_offset as usize;
         let archive = &bytes[start..start + footer.payload_size as usize];
         let mut zip = zip::ZipArchive::new(std::io::Cursor::new(archive)).unwrap();
-        assert!(zip.by_name("whispercpp/whisper-cli.exe").is_ok());
+        assert!(zip.by_name("openasr/openasr.exe").is_ok());
         assert!(zip.by_name("models/silero_vad.onnx").is_ok());
         assert!(zip.by_name("models/diarization/embedding.onnx").is_ok());
-        assert!(zip.by_name("models/whisper/turbo-encoder.int8.onnx").is_err());
+        assert!(zip.by_name("models/live/en-ru-uk.tzf").is_err());
         assert!(zip.by_name("ffmpeg/ffmpeg.exe").is_err());
         assert!(
-            zip.by_name("whispercpp/ggml-large-v3-turbo-q5_0.bin")
+            zip.by_name("openasr/cohere-transcribe-2.0-nano-q8_0.oasr")
                 .is_err()
         );
 
@@ -1625,7 +1560,7 @@ pub(crate) mod tests {
         let (_, old_runtime) =
             pack_and_unpack(dir.path(), &runtime_root, &old, "4.0.3", false).unwrap();
         // Same size, different bytes: only the hash check can catch it.
-        let model = old_runtime.join("models/whisper/turbo-tokens.txt");
+        let model = old_runtime.join("models/live/en-ru-uk.tzf");
         let mut bytes = std::fs::read(&model).unwrap();
         bytes[0] ^= 1;
         std::fs::write(&model, bytes).unwrap();

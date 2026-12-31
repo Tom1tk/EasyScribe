@@ -1,22 +1,19 @@
-//! File transcription orchestration: engine selection, VAD segmentation,
-//! diarization, transcript writing.
+//! File transcription: speech model, speakers, transcript writing.
 
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::audio::{load_wav_float32, wav_duration};
+use crate::audio::wav_duration;
 use crate::diarizer::{DiarizationEngine, SpeakerNaming, SpeakerPreview, diarize_in_child};
 use crate::ffmpeg::fmt_duration;
 use crate::model::{Segment, Status};
 use crate::report::CancelToken;
-use crate::sherpa_engine::{self, TranscriptionEngine};
 use crate::transcript::{
     assign_speakers, build_diarized_transcript, build_plain_transcript, extract_speaker_clip,
     speech_seconds, write_transcript,
 };
-use crate::vad::pad_and_clamp;
-use crate::{Error, Paths, Reporter, Result, openasr, whispercpp};
+use crate::{Error, Paths, Reporter, Result, openasr};
 
 #[derive(Debug, Clone)]
 pub struct TranscribeRequest<'a> {
@@ -29,7 +26,6 @@ pub struct TranscribeRequest<'a> {
 /// Transcribe `audio_path` into `output_path`; returns the timed lines.
 pub fn transcribe(
     paths: &Paths,
-    engine: &TranscriptionEngine,
     request: &TranscribeRequest<'_>,
     cancel: &CancelToken,
     reporter: &Arc<dyn Reporter>,
@@ -54,80 +50,15 @@ pub fn transcribe(
     ));
 
     let started = Instant::now();
-    let raw_segments = if openasr::is_available(paths) {
-        reporter.log(&format!(
-            "[Transcribe] timestamps: {}, speakers: {}",
-            on_off(request.add_timestamps),
-            on_off(request.diarize)
-        ));
-        let segments = openasr::transcribe_file(paths, request.audio_path, cancel, reporter)?;
-        for segment in &segments {
-            reporter.log(&segment.text);
-        }
-        segments
-    } else if whispercpp::is_available(paths) {
-        reporter.log(&format!(
-            "[Transcribe] engine: {} (beam_size={}), timestamps: {}, speakers: {}",
-            whispercpp::engine_label(paths),
-            whispercpp::BEAM_SIZE,
-            on_off(request.add_timestamps),
-            on_off(request.diarize)
-        ));
-        let segments = whispercpp::transcribe_file(paths, request.audio_path, cancel, reporter)
-            .map_err(|e| match e {
-                Error::Cancelled => Error::Cancelled,
-                other => Error::Transcription(other.to_string()),
-            })?;
-        for segment in &segments {
-            reporter.log(&segment.text);
-        }
-        segments
-    } else {
-        engine.ensure_loaded(reporter.as_ref())?;
-        let (samples, sample_rate) = load_wav_float32(request.audio_path)
-            .map_err(|e| Error::Transcription(format!("Could not load audio: {e}")))?;
-        reporter.log(&format!(
-            "[Transcribe] engine: sherpa-onnx (CPU), timestamps: {}, speakers: {}",
-            on_off(request.add_timestamps),
-            on_off(request.diarize)
-        ));
-        reporter.log("[Transcribe] Detecting speech segments (VAD)…");
-        let mut detector = engine.file_vad()?;
-        let bounds = sherpa_engine::file_segments(&mut detector, &samples, cancel)?;
-        let padded = pad_and_clamp(&bounds, samples.len());
-        let num_chunks = padded.len();
-        reporter.log(&format!(
-            "[Transcribe] Processing {num_chunks} speech segment(s)…"
-        ));
-        let mut segments = Vec::new();
-        for (index, (start, end)) in padded.iter().copied().enumerate() {
-            if cancel.is_cancelled() {
-                return Err(Error::Cancelled);
-            }
-            let seg_start = start as f64 / sample_rate as f64;
-            let seg_end = end as f64 / sample_rate as f64;
-            let text = engine.recognize(&samples[start..end])?;
-            if !text.is_empty() {
-                reporter.log(&text);
-                segments.push(Segment::new(seg_start, seg_end, text));
-            }
-            reporter.progress((index + 1) as f64 / num_chunks as f64);
-            let elapsed = started.elapsed().as_secs_f64();
-            let speed = if elapsed > 0.0 {
-                seg_end / elapsed
-            } else {
-                0.0
-            };
-            reporter.log(&format!(
-                "[Progress] segment {}/{} — {} / {} — {speed:.1}x realtime",
-                index + 1,
-                num_chunks,
-                fmt_duration(seg_end),
-                fmt_duration(duration)
-            ));
-        }
-        segments
-    };
+    reporter.log(&format!(
+        "[Transcribe] timestamps: {}, speakers: {}",
+        on_off(request.add_timestamps),
+        on_off(request.diarize)
+    ));
+    let raw_segments = openasr::transcribe_file(paths, request.audio_path, cancel, reporter)?;
+    for segment in &raw_segments {
+        reporter.log(&segment.text);
+    }
 
     let word_count: usize = raw_segments
         .iter()
@@ -189,7 +120,6 @@ pub fn transcribe(
 #[allow(clippy::too_many_arguments)]
 pub fn transcribe_media(
     paths: &Paths,
-    engine: &TranscriptionEngine,
     input: &Path,
     output: &Path,
     add_timestamps: bool,
@@ -206,7 +136,7 @@ pub fn transcribe_media(
         add_timestamps,
         diarize,
     };
-    let result = transcribe(paths, engine, &request, cancel, reporter, None);
+    let result = transcribe(paths, &request, cancel, reporter, None);
     let _ = std::fs::remove_file(&temp);
     result
 }

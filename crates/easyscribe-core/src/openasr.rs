@@ -8,11 +8,12 @@
 //! kill.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::config::{VAD_CHUNK_SAMPLES as WINDOW, VAD_SAMPLE_RATE};
+use crate::diarizer::kill_and_reap;
 use crate::model::Segment;
 use crate::report::CancelToken;
 use crate::{Error, Paths, Reporter, Result};
@@ -26,14 +27,13 @@ const MAX_PIECE: usize = 12 * RATE;
 const LONG_PAUSE: usize = 2 * RATE;
 /// Below this peak a recording is digital silence, where the model invents text.
 const SILENCE_PEAK: f32 = 0.01;
+/// A graphics driver can hang for ever instead of failing. Decoding one piece takes
+/// a second or so on any card that is used, and loading the model a few more.
+const GRAPHICS_STALL: Duration = Duration::from_secs(90);
 /// Work folders start with this, so a crash's leftovers are found at startup.
 pub(crate) const WORK_PREFIX: &str = "speech-";
 
 pub const ENGINE_LABEL: &str = "Cohere Transcribe 2.0 Nano";
-
-pub fn is_available(paths: &Paths) -> bool {
-    paths.openasr_bin.is_file() && paths.openasr_model.is_file()
-}
 
 /// A start and end, in samples.
 type Span = (usize, usize);
@@ -63,6 +63,10 @@ pub fn transcribe_file(
     reporter: &Arc<dyn Reporter>,
 ) -> Result<Vec<Segment>> {
     cancel.check()?;
+    let missing = paths.validate_models();
+    if !missing.is_empty() {
+        return Err(Error::ModelNotFound(missing.join("\n")));
+    }
     let rate = crate::audio::wav_sample_rate(audio_path)
         .map_err(|e| Error::Transcription(format!("Could not load audio: {e}")))?;
     if rate as usize != RATE {
@@ -95,7 +99,7 @@ pub fn transcribe_file(
         std::fs::create_dir_all(work.0.join(name))?;
     }
     write_pieces(audio_path, &pieces, &work.0.join("in"), cancel)?;
-    if has_graphics_card(paths, &work.0) {
+    if has_graphics_card(paths, &work.0, cancel)? {
         reporter.log(&format!("[Transcribe] {ENGINE_LABEL} on the graphics card"));
         match run(paths, &work.0, &pieces, "auto", cancel, reporter) {
             Err(Error::Cancelled) => return Err(Error::Cancelled),
@@ -305,19 +309,54 @@ fn command(paths: &Paths, work: &Path) -> Command {
 }
 
 /// Graphics built into the processor is slower than the processor itself, so
-/// only a separate card counts. `doctor` lists one as `Vulkan0 (gpu, …)`.
-fn has_graphics_card(paths: &Paths, work: &Path) -> bool {
-    match command(paths, work)
+/// only a separate card counts. `doctor` lists one as `Vulkan0 (gpu, ...)`.
+fn has_graphics_card(paths: &Paths, work: &Path, cancel: &CancelToken) -> Result<bool> {
+    let list = work.join("devices.txt");
+    let child = command(paths, work)
         .arg("doctor")
-        .stdout(Stdio::piped())
-        .output()
-    {
-        Ok(output) => String::from_utf8_lossy(&output.stdout).contains(" (gpu, "),
+        .stdout(std::fs::File::create(&list)?)
+        .spawn()
+        .map_err(could_not_start)?;
+    let started = Instant::now();
+    match wait(child, cancel, || {
+        started.elapsed() > Duration::from_secs(30)
+    }) {
+        Ok(_) => Ok(String::from_utf8_lossy(&std::fs::read(&list)?).contains(" (gpu, ")),
+        Err(Error::Cancelled) => Err(Error::Cancelled),
         Err(error) => {
             log::warn!("Could not list the graphics cards: {error}");
-            false
+            Ok(false)
         }
     }
+}
+
+fn could_not_start(error: std::io::Error) -> Error {
+    Error::Transcription(format!("The speech model could not start: {error}"))
+}
+
+/// Wait for the child to exit. Stop, or `stalled` returning true, ends it.
+fn wait(
+    mut child: Child,
+    cancel: &CancelToken,
+    mut stalled: impl FnMut() -> bool,
+) -> Result<ExitStatus> {
+    #[cfg(windows)]
+    crate::win_job::assign(&child);
+    let error = loop {
+        if cancel.is_cancelled() {
+            break Error::Cancelled;
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) if stalled() => {
+                break Error::Transcription("The speech model stopped responding.".into());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(error) => break error.into(),
+        }
+    };
+    kill_and_reap(&mut child);
+    Err(error)
 }
 
 /// Decode every piece in `work/in` into `work/out`.
@@ -331,7 +370,7 @@ fn run(
 ) -> Result<()> {
     let out = work.join("out");
     let log_path = work.join("log.txt");
-    let mut child = command(paths, work)
+    let child = command(paths, work)
         .args(["transcribe", "--offline", "-l", "en", "-f", "text"])
         .args(["--jobs", "1", "--model-pack"])
         .arg(&paths.openasr_model)
@@ -345,31 +384,20 @@ fn run(
         )
         .stderr(std::fs::File::create(&log_path)?)
         .spawn()
-        .map_err(|e| Error::Transcription(format!("The speech model could not start: {e}")))?;
-    #[cfg(windows)]
-    crate::win_job::assign(&child);
+        .map_err(could_not_start)?;
 
     let last = pieces.last().map_or(1, |piece| piece.audio.1).max(1);
     let mut done = 0;
-    let status = loop {
-        if cancel.is_cancelled() {
-            crate::whispercli::kill_and_reap(&mut child);
-            return Err(Error::Cancelled);
-        }
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
-            Err(error) => {
-                crate::whispercli::kill_and_reap(&mut child);
-                return Err(error.into());
-            }
-        }
+    let mut moved = Instant::now();
+    let status = wait(child, cancel, || {
         // Pieces are decoded in order, one text file each.
         while done < pieces.len() && out.join(format!("{done:06}.wav.txt")).is_file() {
             done += 1;
+            moved = Instant::now();
             reporter.progress(pieces[done - 1].audio.1 as f64 / last as f64);
         }
-    };
+        backend != "cpu" && moved.elapsed() > GRAPHICS_STALL
+    })?;
     if status.success() {
         reporter.progress(1.0);
         return Ok(());

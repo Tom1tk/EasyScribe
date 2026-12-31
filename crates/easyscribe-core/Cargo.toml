@@ -8,7 +8,6 @@ license.workspace = true
 default = ["sherpa-download"]
 sherpa-download = ["sherpa-rs/download-binaries"]
 sherpa-static = ["sherpa-rs/static"]
-vulkan = ["whisper-rs/vulkan"]
 
 [dependencies]
 serde = { workspace = true }
@@ -28,7 +27,6 @@ cpal = { workspace = true }
 rodio = { workspace = true }
 sherpa-rs = { workspace = true, features = ["sys"] }
 tinyasr = { workspace = true }
-whisper-rs = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

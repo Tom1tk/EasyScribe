@@ -26,7 +26,6 @@ winres = "0.1"
 
 [features]
 default = ["easyscribe-core/sherpa-download"]
-vulkan = ["easyscribe-core/vulkan"]
 release-static = ["easyscribe-core/sherpa-static"]
 # Screenshots of the test scenes (`--snap out.png --scene NAME`).
 snap = ["rune/tooling"]

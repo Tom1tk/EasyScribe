@@ -28,7 +28,6 @@ rodio = { version = "0.23", default-features = false, features = ["playback", "w
 sherpa-rs = { version = "0.6.8", default-features = false }
 # The crates.io release is an older, GPL version; this commit is Apache-2.0.
 tinyasr = { git = "https://github.com/dkaraush/tinyasr", rev = "c2e03f26442ab2e4b9e14c3919a85eede2f86d84" }
-whisper-rs = { version = "0.16", default-features = false }
 
 [profile.release]
 codegen-units = 1

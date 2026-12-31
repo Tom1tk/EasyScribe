@@ -26,7 +26,7 @@ also holds the privacy information.
   after every message.
 - stdout carries protocol messages only. Nothing else may print there: the
   file logger's stdout mirror (non-Windows builds) is switched off in this
-  mode. ffmpeg, whisper-cli and the diarize worker already have their stdout
+  mode. ffmpeg, openasr and the diarize worker already have their stdout
   piped or nulled.
 - stderr may carry short diagnostics.
 - The process ends when stdin closes. Queued jobs are cancelled, and the
@@ -92,7 +92,7 @@ All paths are absolute. Text lines are the same lines a person sees under
 
 | Tool | Input | Result |
 |---|---|---|
-| `get_status` (read-only) | – | `version`, `agent_access` (bool), `ready`, `problem` (or null), `engine` (`whisper.cpp (<label>)` with the same label the GUI logs, or `sherpa-onnx (CPU)` when whisper-cli is not bundled), `speakers_available`, `supported_extensions`, `recordings_folder`, `logs_folder`, `jobs` (`running`, `queued`), and `message` when access is off or the server is still getting ready. There is no `gpu` field: the device whisper.cpp really uses is only known once it runs, and it is in the job's log lines |
+| `get_status` (read-only) | – | `version`, `agent_access` (bool), `ready`, `problem` (or null), `engine` (the speech model's name), `speakers_available`, `supported_extensions`, `recordings_folder`, `logs_folder`, `jobs` (`running`, `queued`), and `message` when access is off or the server is still getting ready. There is no `gpu` field: whether a job used the graphics card is in its log lines |
 | `transcribe_file` | `path` (required, absolute, any file the user can read), `timestamps` (bool, default false), `find_speakers` (bool, default false), `output_folder` (optional; default is next to the source file) | the job, as in `get_job` (`job_id`, `state: "queued"`, `output` = the planned transcript path), plus `next_step` telling the agent to call `get_job` |
 | `get_job` (read-only) | `job_id`, `wait_seconds` (0–50, default 0; returns as soon as the job ends), `log_from` (default 0) | `state` (`queued`, `running`, `done`, `failed`, `cancelled`), `status`, `detail`, `progress` (0–1), `input`, `output`, `options`, `log` (lines from `log_from`), `next_log_from`, `error`, `took_seconds`, and `transcript` (the file's text) when `done` |
 | `cancel_job` | `job_id` | the job, in the same form as `get_job` |
@@ -257,7 +257,7 @@ State and renames:
   and running jobs stop and `list_jobs` forgets them. A finished transcript
   stays on disk.
 - `cancel_job` on a running job stops it at the next check, which can take a
-  few seconds inside ffmpeg or whisper-cli.
+  few seconds inside ffmpeg or openasr.
 - The Settings switch records consent; it is not a security boundary (see
   Access gate).
 - The command shown in Settings names the exe's current path. If the user

@@ -13,9 +13,8 @@ use std::time::Duration;
 use easyscribe_core::diarizer::{DiarizationEngine, SpeakerNaming, SpeakerPreview};
 use easyscribe_core::live::LiveEvent;
 use easyscribe_core::{
-    CancelToken, Error, Paths, PauseToken, Reporter, Segment, Status, TranscriptionEngine,
-    agent_copy, audio, ffmpeg, logger, mic, outputs, payload, recovery, rename, settings::Settings,
-    transcriber,
+    CancelToken, Error, Paths, PauseToken, Reporter, Segment, Status, agent_copy, audio, ffmpeg,
+    logger, mic, outputs, payload, recovery, rename, settings::Settings, transcriber,
 };
 use rune::{TextEdit, Waker};
 
@@ -208,7 +207,6 @@ impl Activity {
             Status::LoadingModel => (Tone::Ink, BarMode::Busy, t.teal),
             Status::ExtractingAudio => (Tone::Ink, BarMode::Busy, t.teal),
             Status::Transcribing => (Tone::Teal, BarMode::Determinate, t.teal),
-            Status::SlowFallback => (Tone::Amber, BarMode::Determinate, t.amber),
             Status::IdentifyingSpeakers => (Tone::Amber, BarMode::Busy, t.amber),
             Status::NamingSpeakers => (Tone::Amber, BarMode::Idle, t.amber),
             Status::WritingTranscript => (Tone::Teal, BarMode::Determinate, t.teal),
@@ -228,10 +226,6 @@ impl Activity {
             self.progress = 0.0;
         }
         self.message = match status {
-            Status::SlowFallback => Some((
-                "The bundled whisper-cli could not start, so EasyScribe is using its built-in engine. This can take many times longer.".into(),
-                MessageKind::Info,
-            )),
             Status::LoadingModel if running => Some((
                 "Loading the speech model. This can take a minute.".into(),
                 MessageKind::Info,
@@ -396,7 +390,6 @@ pub struct AppState {
     pub waker: Option<Waker>,
     pub cancel: Option<CancelToken>,
     pub record_stop: Option<CancelToken>,
-    pub engine: Arc<TranscriptionEngine>,
     pub settings: Settings,
     pub preparing: Option<PreparingState>,
 }
@@ -425,7 +418,6 @@ impl AppState {
             });
         }
         let (tx, rx) = mpsc::channel();
-        let engine = Arc::new(TranscriptionEngine::new(init.paths.clone()));
         let theme = Theme::default();
         Self {
             diarization_available: init.paths.diarization_available(),
@@ -485,7 +477,6 @@ impl AppState {
             waker: None,
             cancel: None,
             record_stop: None,
-            engine,
             settings,
             preparing: if init.preparing {
                 Some(PreparingState {
@@ -574,7 +565,6 @@ impl AppState {
         }
 
         self.paths = paths;
-        self.engine = Arc::new(TranscriptionEngine::new(self.paths.clone()));
         self.settings = Settings::load(self.paths.settings_file.clone());
         self.recordings_dir = self.settings.load_recordings_dir();
         self.diarization_available = self.paths.diarization_available();
@@ -1306,7 +1296,6 @@ impl AppState {
         }
         workers::spawn_batch(
             self.paths.clone(),
-            self.engine.clone(),
             request,
             self.cancel.clone().unwrap(),
             self.tx.clone(),
@@ -2040,25 +2029,6 @@ mod tests {
             window_height: 820.0,
             preparing: false,
         })
-    }
-
-    #[test]
-    fn slow_fallback_reason_is_visible_in_the_activity() {
-        let mut state = test_state();
-        state.activity = Some(Activity::new(&state.theme));
-        state.apply(Event::Status(Status::SlowFallback));
-        state.apply(Event::StatusDetail(
-            "Built-in engine: missing whisper-cli.exe".into(),
-        ));
-        let activity = state.activity.as_ref().expect("activity");
-        assert_eq!(activity.detail, "Built-in engine: missing whisper-cli.exe");
-        assert!(
-            activity
-                .message
-                .as_ref()
-                .is_some_and(|(text, _)| text.contains("built-in engine")),
-            "the slow-path banner is missing"
-        );
     }
 
     #[test]

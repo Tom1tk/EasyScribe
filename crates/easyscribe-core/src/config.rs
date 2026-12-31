@@ -43,24 +43,17 @@ pub fn num_threads() -> usize {
 pub struct Paths {
     pub base_dir: PathBuf,
     pub models_dir: PathBuf,
-    pub whisper_model_dir: PathBuf,
     pub diarization_dir: PathBuf,
     pub vad_model: PathBuf,
     pub live_model: PathBuf,
     pub live_vad: PathBuf,
     pub separator_model: PathBuf,
     pub embedding_model: PathBuf,
-    pub whisper_encoder: PathBuf,
-    pub whisper_decoder: PathBuf,
-    pub whisper_tokens: PathBuf,
     pub ffmpeg_dir: PathBuf,
     pub ffmpeg_bin: PathBuf,
     pub ffprobe_bin: PathBuf,
     pub openasr_bin: PathBuf,
     pub openasr_model: PathBuf,
-    pub whispercpp_dir: PathBuf,
-    pub whispercpp_bin: PathBuf,
-    pub whispercpp_model: PathBuf,
     pub data_dir: PathBuf,
     pub logs_dir: PathBuf,
     pub temp_dir: PathBuf,
@@ -98,7 +91,6 @@ impl Paths {
     /// Resolve an extracted runtime directory, with user data elsewhere.
     pub fn for_runtime(base: PathBuf, data_dir: PathBuf) -> Result<Self> {
         let models_dir = base.join("models");
-        let whisper_model_dir = models_dir.join("whisper");
         let diarization_dir = models_dir.join("diarization");
         let ffmpeg_dir = base.join("ffmpeg");
         let exe = if cfg!(windows) {
@@ -124,12 +116,6 @@ impl Paths {
         } else {
             (bundled_ffmpeg, bundled_probe)
         };
-        let whispercpp_dir = base.join("whispercpp");
-        let whispercpp_bin = whispercpp_dir.join(if cfg!(windows) {
-            "whisper-cli.exe"
-        } else {
-            "whisper-cli"
-        });
         let openasr_dir = base.join("openasr");
         let logs_dir = data_dir.join("logs");
         let temp_dir = data_dir.join("temp");
@@ -140,16 +126,12 @@ impl Paths {
 
         Ok(Self {
             models_dir: models_dir.clone(),
-            whisper_model_dir: whisper_model_dir.clone(),
             diarization_dir: diarization_dir.clone(),
             vad_model: models_dir.join("silero_vad.onnx"),
             live_model: models_dir.join("live").join("en-ru-uk.tzf"),
             live_vad: models_dir.join("live").join("silero_vad.onnx"),
             separator_model: diarization_dir.join("segmentation.onnx"),
             embedding_model: diarization_dir.join("embedding.onnx"),
-            whisper_encoder: whisper_model_dir.join("turbo-encoder.int8.onnx"),
-            whisper_decoder: whisper_model_dir.join("turbo-decoder.int8.onnx"),
-            whisper_tokens: whisper_model_dir.join("turbo-tokens.txt"),
             ffmpeg_bin,
             ffprobe_bin,
             ffmpeg_dir,
@@ -159,9 +141,6 @@ impl Paths {
                 "openasr"
             }),
             openasr_model: openasr_dir.join("cohere-transcribe-2.0-nano-q8_0.oasr"),
-            whispercpp_bin,
-            whispercpp_model: whispercpp_dir.join("ggml-large-v3-turbo-q5_0.bin"),
-            whispercpp_dir,
             logs_dir,
             temp_dir: temp_dir.clone(),
             settings_file: recordings_work_dir.join("settings.json"),
@@ -175,40 +154,25 @@ impl Paths {
         })
     }
 
-    /// The three Whisper ONNX files are present.
-    pub fn whisper_model_available(&self) -> bool {
-        self.whisper_encoder.is_file()
-            && self.whisper_decoder.is_file()
-            && self.whisper_tokens.is_file()
-    }
-
     /// Speaker models are present, so the Name the speakers option is enabled.
     pub fn diarization_available(&self) -> bool {
         self.separator_model.is_file() && self.embedding_model.is_file()
     }
 
-    /// A bundled whisper.cpp binary + GGUF model are present.
-    pub fn whispercpp_available(&self) -> bool {
-        self.whispercpp_bin.is_file() && self.whispercpp_model.is_file()
-    }
-
-    /// The same checks `transcriber.validate_model_directory()` makes; returns
-    /// human-readable missing-file lines.
+    /// Plain lines naming each file transcription cannot do without. The speaker
+    /// models are not here: the app works without them.
     pub fn validate_models(&self) -> Vec<String> {
-        let mut errors = Vec::new();
-        if !self.vad_model.is_file() {
-            errors.push(format!("Missing: {}", self.vad_model.display()));
-        }
-        for path in [
-            &self.whisper_encoder,
-            &self.whisper_decoder,
-            &self.whisper_tokens,
-        ] {
-            if !path.is_file() {
-                errors.push(format!("Missing: {}", path.display()));
-            }
-        }
-        errors
+        [
+            &self.vad_model,
+            &self.openasr_bin,
+            &self.openasr_model,
+            &self.live_model,
+            &self.live_vad,
+        ]
+        .into_iter()
+        .filter(|path| !path.is_file())
+        .map(|path| format!("Missing: {}", path.display()))
+        .collect()
     }
 
     /// A unique temporary WAV path.

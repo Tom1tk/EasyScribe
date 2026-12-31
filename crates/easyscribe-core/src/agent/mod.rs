@@ -18,7 +18,7 @@ pub use workspace::Workspace;
 
 use crate::report::{CancelToken, Reporter};
 use crate::settings::Settings;
-use crate::{Paths, Result, TranscriptionEngine};
+use crate::{Paths, Result};
 
 /// What the app hands the server once its program files are ready.
 pub struct Prepared {
@@ -34,15 +34,11 @@ pub struct Prepared {
 /// Runs the real extract → transcribe steps, the same as the window.
 pub struct MediaPipeline {
     paths: Paths,
-    engine: TranscriptionEngine,
 }
 
 impl MediaPipeline {
     pub fn new(paths: Paths) -> Self {
-        Self {
-            engine: TranscriptionEngine::new(paths.clone()),
-            paths,
-        }
+        Self { paths }
     }
 }
 
@@ -50,7 +46,6 @@ impl Pipeline for MediaPipeline {
     fn run(&self, spec: &JobSpec, cancel: &CancelToken, reporter: Arc<dyn Reporter>) -> Result<()> {
         crate::transcriber::transcribe_media(
             &self.paths,
-            &self.engine,
             &spec.input,
             &spec.output,
             spec.timestamps,
@@ -69,7 +64,7 @@ pub(crate) struct Runtime {
     pub problem: Option<String>,
     pub queue: jobs::JobQueue,
     pub speakers_available: bool,
-    pub engine: String,
+    pub engine: &'static str,
     _workspace: Option<Workspace>,
 }
 
@@ -79,16 +74,9 @@ impl Runtime {
         let access: jobs::AccessCheck =
             Arc::new(move || Settings::load(&settings_file).load_agent_access());
         let paths = prepared.paths;
-        let engine = if crate::openasr::is_available(&paths) {
-            crate::openasr::ENGINE_LABEL.to_string()
-        } else if crate::whispercpp::is_available(&paths) {
-            format!("whisper.cpp ({})", crate::whispercpp::engine_label(&paths))
-        } else {
-            "sherpa-onnx (CPU)".to_string()
-        };
         Self {
             speakers_available: paths.diarization_available(),
-            engine,
+            engine: crate::openasr::ENGINE_LABEL,
             problem: prepared.problem,
             queue: jobs::JobQueue::start(prepared.pipeline, access),
             paths,

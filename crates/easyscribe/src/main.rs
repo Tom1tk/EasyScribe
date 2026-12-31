@@ -237,12 +237,10 @@ fn worker_mode() -> Option<i32> {
 
 /// Load every native model once and decode a short local WAV. The release
 /// workflow runs this on the packed executable; `--list-scenes` alone never
-/// touches sherpa-onnx or whisper.cpp.
+/// touches a speech model.
 fn run_selftest(paths: &Paths) -> i32 {
     use easyscribe_core::diarizer::DiarizationEngine;
-    use easyscribe_core::{
-        CancelToken, SilentReporter, TranscriptionEngine, sherpa_engine, whispercli, whispercpp,
-    };
+    use easyscribe_core::{CancelToken, SilentReporter, openasr};
     use std::sync::Arc;
 
     let budget = std::env::var("EASYSCRIBE_SELFTEST_BUDGET_SEC")
@@ -259,42 +257,15 @@ fn run_selftest(paths: &Paths) -> i32 {
         }};
     }
     note!(
-        "info: build profile: debug_assertions={}, cargo={}, whisper.cpp CMake={}",
-        cfg!(debug_assertions),
-        if cfg!(debug_assertions) {
-            "debug"
-        } else {
-            "release"
-        },
-        if cfg!(debug_assertions) {
-            "RelWithDebInfo"
-        } else {
-            "Release"
-        }
-    );
-    let info = whispercpp::system_info();
-    note!("info: whisper.cpp system info: {info}");
-    for feature in ["AVX2", "FMA", "F16C"] {
-        let needle = format!("{feature} = 1");
-        if !info.contains(&needle) {
-            failures.push(format!("whisper.cpp CPU feature missing: {needle}"));
-        }
-    }
-    note!(
-        "info: {} logical CPU(s), whisper.cpp uses {} thread(s)",
+        "info: {} logical CPU(s), the speech model uses {} thread(s)",
         std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(0),
         easyscribe_core::config::num_threads()
     );
-    note!(
-        "info: bundled whisper-cli: {}",
-        if paths.whispercpp_bin.is_file() {
-            paths.whispercpp_bin.display().to_string()
-        } else {
-            "no (in-process engine)".into()
-        }
-    );
+    for line in paths.validate_models() {
+        failures.push(line);
+    }
 
     let fixture = match std::env::var_os("EASYSCRIBE_SELFTEST_WAV") {
         Some(value) => {
@@ -334,175 +305,46 @@ fn run_selftest(paths: &Paths) -> i32 {
     };
     let wav = fixture;
 
-    // The two in-process whisper.cpp decodes are diagnostics for the
-    // non-shipping fallback, and each costs about 11 minutes on a 4-vCPU CI
-    // runner regardless of clip length (whisper pads to a 30 s window). The
-    // release gate runs them only when explicitly requested; the full fixture
-    // and golden text always go through the bundled whisper-cli.
-    let skip_inprocess = std::env::var("EASYSCRIBE_SELFTEST_SKIP_INPROCESS")
-        .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "yes"));
-    if skip_inprocess {
-        note!("info: in-process whisper.cpp diagnostics skipped for this run");
-    }
-
-    let have_cli = paths.whispercpp_bin.is_file() && paths.whispercpp_model.is_file();
-    if cfg!(not(debug_assertions)) && !have_cli {
-        failures.push("the bundled whisper-cli is missing from the release".into());
-    }
-
-    let reporter: Arc<dyn easyscribe_core::Reporter> = Arc::new(SilentReporter);
-    // Decode before any ONNX Runtime model is loaded. The primary path must be
-    // the bundled whisper-cli when it exists, so a spawn or DLL failure is a
-    // selftest failure rather than a silent in-process decode. Debug builds
-    // without a CLI still exercise the linked engine.
     let started = std::time::Instant::now();
-    let cancel = CancelToken::new();
-    let result = if have_cli {
-        // SAFETY: the selftest runs before the Rune window and its threads
-        // exist. The flag makes a CLI start failure a test failure rather
-        // than a silent in-process decode.
-        unsafe { std::env::set_var("EASYSCRIBE_SELFTEST_STRICT_CLI", "1") };
-        let result = whispercli::transcribe_file(paths, &wav, &cancel, &reporter);
-        unsafe { std::env::remove_var("EASYSCRIBE_SELFTEST_STRICT_CLI") };
-        result
-    } else {
-        whispercpp::transcribe_in_process(paths, &wav, &cancel, &reporter)
-    }
-    .and_then(|segments| check_transcript(&segments, Some(&expected)));
+    let reporter: Arc<dyn easyscribe_core::Reporter> = Arc::new(SilentReporter);
+    let result = openasr::transcribe_file(paths, &wav, &CancelToken::new(), &reporter)
+        .and_then(|segments| check_transcript(&segments, &expected));
     report_step(
         &mut log,
         &mut failures,
-        "whisper.cpp cold decode",
+        "speech model",
         started,
         Some(budget),
         result,
     );
 
-    // Keep one in-process decode so a full run tests the linked whisper.cpp
-    // build too, not only the child process. The fast release gate skips it.
-    if !skip_inprocess {
-        let started = std::time::Instant::now();
-        let cancel = CancelToken::new();
-        let result = whispercpp::transcribe_in_process(paths, &wav, &cancel, &reporter)
-            .and_then(|segments| check_transcript(&segments, Some(&expected)));
-        report_step(
-            &mut log,
-            &mut failures,
-            "whisper.cpp in-process decode",
-            started,
-            // Diagnostic only: the fallback is not the shipping path.
-            None,
-            result,
-        );
-    }
-
-    let started = std::time::Instant::now();
-    let engine = TranscriptionEngine::new(paths.clone());
-    let result = engine.ensure_loaded(&SilentReporter);
-    report_step(
-        &mut log,
-        &mut failures,
-        "sherpa-onnx whisper model",
-        started,
-        None,
-        result,
-    );
-    // Load and drop the recognizer: the second whisper decode then tests
-    // ONNX Runtime's global/thread-local side effects without also holding
-    // the ~1 GB sherpa model in memory.
-    drop(engine);
-
-    let started = std::time::Instant::now();
-    let result = sherpa_engine::build_vad(paths, 5.0).map(|_| ());
-    report_step(
-        &mut log,
-        &mut failures,
-        "silero VAD model",
-        started,
-        None,
-        result,
-    );
-
-    // The early-exit gate must ignore a long silent lead-in and still find the
-    // speech after it. This is the check for audit item 2 without paying for a
-    // second whisper decode.
     let started = std::time::Instant::now();
     let result = (|| -> easyscribe_core::Result<()> {
-        let (samples, _) = easyscribe_core::audio::load_wav_float32(&wav)?;
-        let mut padded = vec![0.0_f32; 30 * 16_000];
+        let (samples, rate) = easyscribe_core::audio::load_wav_float32(&wav)?;
+        let mut padded = vec![0.0_f32; 30 * rate as usize];
         padded.extend_from_slice(&samples);
-        let mut detector = sherpa_engine::build_vad_with(paths, 90.0, 0.4, 0.16, 0.5)?;
-        if !sherpa_engine::has_speech(&mut detector, &padded, &CancelToken::new())? {
-            return Err(easyscribe_core::Error::Transcription(
-                "the speech gate missed speech after 30 s of silence".into(),
-            ));
-        }
-        Ok(())
+        let pcm: Vec<i16> = padded
+            .iter()
+            .map(|sample| (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16)
+            .collect();
+        let path = paths.temp_dir.join("selftest_silence_then_speech.wav");
+        easyscribe_core::audio::write_mono_i16(&path, rate, &pcm)?;
+        let segments = openasr::transcribe_file(paths, &path, &CancelToken::new(), &reporter);
+        let _ = std::fs::remove_file(&path);
+        check_transcript(&segments?, &expected)
     })();
     report_step(
         &mut log,
         &mut failures,
-        "speech gate finds speech after silence",
+        "speech after 30 s of silence",
         started,
         None,
         result,
     );
 
-    // The audit's end-to-end check: 30 s of digital silence followed by real
-    // speech must still reach whisper-cli and produce text. This decodes a
-    // 53 s file, so it runs only in the full gate; the fast gate still checks
-    // the gate itself above.
-    if !skip_inprocess {
-        let started = std::time::Instant::now();
-        let result = (|| -> easyscribe_core::Result<()> {
-            let (samples, rate) = easyscribe_core::audio::load_wav_float32(&wav)?;
-            let mut padded = vec![0.0_f32; 30 * rate as usize];
-            padded.extend_from_slice(&samples);
-            let pcm: Vec<i16> = padded
-                .iter()
-                .map(|sample| (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16)
-                .collect();
-            let path = paths.temp_dir.join("selftest_silence_then_speech.wav");
-            easyscribe_core::audio::write_mono_i16(&path, rate, &pcm)?;
-            let segments =
-                whispercli::transcribe_file(paths, &path, &CancelToken::new(), &reporter);
-            let _ = std::fs::remove_file(&path);
-            if segments?.is_empty() {
-                return Err(easyscribe_core::Error::Transcription(
-                    "speech after 30 s of silence produced no segments".into(),
-                ));
-            }
-            Ok(())
-        })();
-        report_step(
-            &mut log,
-            &mut failures,
-            "speech after 30 s of silence",
-            started,
-            None,
-            result,
-        );
-    } else {
-        note!("info: 30 s-silence transcription skipped for this run");
-    }
-
-    // This step must stay in-process: it is the diagnostic that catches ONNX
-    // Runtime's thread-local state poisoning a later whisper.cpp encode. It
-    // is part of the full run, not the fast release gate.
-    if !skip_inprocess {
-        let started = std::time::Instant::now();
-        let cancel = CancelToken::new();
-        let result = whispercpp::transcribe_in_process(paths, &wav, &cancel, &reporter)
-            .and_then(|segments| check_transcript(&segments, Some(&expected)));
-        report_step(
-            &mut log,
-            &mut failures,
-            "whisper.cpp decode after sherpa",
-            started,
-            None,
-            result,
-        );
-    }
+    let started = std::time::Instant::now();
+    let result = check_live_words(paths, &wav);
+    report_step(&mut log, &mut failures, "live words", started, None, result);
 
     let started = std::time::Instant::now();
     let engine = DiarizationEngine::new(paths.clone());
@@ -548,7 +390,7 @@ fn run_selftest(paths: &Paths) -> i32 {
         let logs = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let capture: Arc<dyn easyscribe_core::Reporter> =
             std::sync::Arc::new(CaptureReporter { logs: logs.clone() });
-        let segments = whispercpp::transcribe_file(paths, &silence, &CancelToken::new(), &capture)?;
+        let segments = openasr::transcribe_file(paths, &silence, &CancelToken::new(), &capture)?;
         let found = logs
             .lock()
             .map(|lines| lines.iter().any(|line| line.contains("No speech found")))
@@ -644,27 +486,20 @@ fn expected_transcript(paths: &Paths) -> Option<String> {
         .and_then(|path| std::fs::read_to_string(path).ok())
 }
 
+/// The graphics card and the processor may write a word or a comma
+/// differently, so compare words and allow a few to differ.
 fn check_transcript(
     segments: &[easyscribe_core::Segment],
-    expected: Option<&str>,
+    expected: &str,
 ) -> easyscribe_core::Result<()> {
-    if segments.is_empty() {
-        return Err(easyscribe_core::Error::Transcription(
-            "the speech sample produced no segments".into(),
-        ));
-    }
-    if let Some((count, start, _)) = easyscribe_core::whispercli::repeated_sentence(segments) {
-        return Err(easyscribe_core::Error::Transcription(format!(
-            "the decoder repeated one sentence {count} times starting at {start:.1}s"
-        )));
-    }
-    let Some(expected) = expected else {
-        return Ok(());
-    };
+    const MOST_WRONG: f64 = 0.15;
     let actual = easyscribe_core::transcript::build_plain_transcript(segments, false);
-    if actual.trim_end() != expected.trim_end() {
+    let (want, got) = (words(expected), words(&actual));
+    let wrong = word_errors(&want, &got) as f64 / want.len().max(1) as f64;
+    if wrong > MOST_WRONG {
         return Err(easyscribe_core::Error::Transcription(format!(
-            "the transcript does not match the golden text\n--- expected ---\n{}\n--- actual ---\n{}",
+            "{:.0}% of the words are wrong\n--- expected ---\n{}\n--- actual ---\n{}",
+            wrong * 100.0,
             expected.trim_end(),
             actual.trim_end()
         )));
@@ -672,9 +507,63 @@ fn check_transcript(
     Ok(())
 }
 
-/// The CI excerpt is too short for the exact golden transcript. Require the
-/// words the excerpt actually contains, so a broken or silent decode still
-/// fails while a normal transcript passes.
+fn words(text: &str) -> Vec<String> {
+    text.split_whitespace()
+        .map(|word| {
+            word.chars()
+                .filter(|c| c.is_alphanumeric())
+                .collect::<String>()
+                .to_lowercase()
+        })
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+/// Words added, left out or changed.
+fn word_errors(want: &[String], got: &[String]) -> usize {
+    let mut row: Vec<usize> = (0..=got.len()).collect();
+    for (i, w) in want.iter().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, g) in got.iter().enumerate() {
+            let changed = diagonal + usize::from(w != g);
+            diagonal = row[j + 1];
+            row[j + 1] = changed.min(row[j] + 1).min(diagonal + 1);
+        }
+    }
+    row[got.len()]
+}
+
+/// The live model must load and hear some words. It reads this clip poorly,
+/// so the words are not compared.
+fn check_live_words(paths: &Paths, wav: &std::path::Path) -> easyscribe_core::Result<()> {
+    use easyscribe_core::live::{self, LiveEvent};
+    let (samples, _) = easyscribe_core::audio::load_wav_float32(wav)?;
+    let queue = std::sync::Arc::new(easyscribe_core::mic::AudioQueue::new(
+        samples.len() / 1600 + 1,
+    ));
+    for chunk in samples.chunks(1600) {
+        queue.push_drop_newest(chunk.to_vec());
+    }
+    let cancel = easyscribe_core::CancelToken::new();
+    cancel.cancel();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = live::start(live::load_models(paths)?, queue, cancel, tx)?;
+    let heard: usize = rx
+        .iter()
+        .map(|event| match event {
+            LiveEvent::Text(text) => words(&text).len(),
+            LiveEvent::Open(_) => 0,
+        })
+        .sum();
+    if worker.join().is_err() || heard < 5 {
+        return Err(easyscribe_core::Error::Transcription(format!(
+            "live words heard only {heard} word(s)"
+        )));
+    }
+    Ok(())
+}
+
 fn require_turns(
     result: easyscribe_core::Result<Vec<easyscribe_core::Turn>>,
 ) -> easyscribe_core::Result<()> {
@@ -1115,8 +1004,8 @@ fn sample_details_log(s: &mut AppState) {
         "──────────────────────────────────────────────────".into(),
         "[File 1/3] Team meeting 2026-09-14.m4a".into(),
         "[ffmpeg] Extracting audio to 16 kHz mono WAV".into(),
-        "[Transcribe] Loading whisper.cpp model".into(),
-        "[whisper.cpp] Engine: Vulkan (device 0: NVIDIA GeForce RTX 3060)".into(),
+        "[Transcribe] Loading Cohere Transcribe 2.0 Nano".into(),
+        "[Transcribe] Using the graphics card".into(),
         "[Transcribe] Transcribed 412 segments".into(),
         "[Output] Writing transcript to: /home/user/demo/Team meeting 2026-09-14.txt".into(),
         "[Done] Saved: /home/user/demo/Team meeting 2026-09-14.txt  (28 KB)".into(),

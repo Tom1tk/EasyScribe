@@ -200,7 +200,7 @@ pub fn stop_playback() {
     }
 }
 
-/// The CPU floor for the whisper.cpp GGML build. Without these the first
+/// The CPU floor for the speech model's GGML build. Without these the first
 /// decode dies with an illegal instruction on old x86 CPUs.
 pub fn processor_problem() -> Option<String> {
     #[cfg(target_arch = "x86_64")]

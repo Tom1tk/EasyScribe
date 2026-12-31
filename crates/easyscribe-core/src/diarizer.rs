@@ -411,7 +411,9 @@ fn spawn_stderr_reader(
         })
 }
 
-fn kill_and_reap(child: &mut std::process::Child) -> bool {
+/// Kill a child and give it a bounded time to exit: a driver stuck in the kernel
+/// can make `wait()` hang for ever.
+pub(crate) fn kill_and_reap(child: &mut std::process::Child) -> bool {
     let _ = child.kill();
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {

@@ -11,8 +11,7 @@ use easyscribe_core::diarizer::SpeakerNaming;
 use easyscribe_core::live::{self, LiveEvent};
 use easyscribe_core::mic::MicRecorder;
 use easyscribe_core::{
-    CancelToken, Error, Paths, PauseToken, Reporter, Segment, TranscriptionEngine, audio, ffmpeg,
-    outputs, transcriber,
+    CancelToken, Error, Paths, PauseToken, Reporter, Segment, audio, ffmpeg, outputs, transcriber,
 };
 use rune::Waker;
 
@@ -72,7 +71,6 @@ fn reporter(tx: Sender<Event>, waker: Option<Waker>) -> Arc<dyn Reporter> {
 
 pub fn spawn_batch(
     paths: Paths,
-    engine: Arc<TranscriptionEngine>,
     request: BatchRequest,
     cancel: CancelToken,
     tx: Sender<Event>,
@@ -181,14 +179,8 @@ pub fn spawn_batch(
                     waker: waker.clone(),
                     cancel: cancel.clone(),
                 };
-                let result = transcriber::transcribe(
-                    &paths,
-                    &engine,
-                    &transcribe,
-                    &cancel,
-                    &reporter,
-                    Some(&naming),
-                );
+                let result =
+                    transcriber::transcribe(&paths, &transcribe, &cancel, &reporter, Some(&naming));
                 let _ = std::fs::remove_file(&temp);
                 match result {
                     Ok(segments) => {
