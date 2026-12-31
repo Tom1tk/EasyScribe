@@ -25,35 +25,44 @@ FFmpeg 7.1.1 (ffmpeg.exe, ffprobe.exe in the "ffmpeg" folder)
   EasyScribe runs ffmpeg as a separate program. EasyScribe's own code is not
   a derivative work of FFmpeg.
 
-whisper.cpp 1.8.3 and ggml (compiled into EasyScribe.exe through whisper-rs)
-  License:  MIT - licenses/whisper.cpp-MIT.txt
-  Source:   https://github.com/ggml-org/whisper.cpp
+OpenASR 0.3.0 (transcribes files)
+  File:     openasr/openasr.exe
+  License:  Apache License 2.0 - licenses/Apache-2.0.txt
+            Copyright 2026 OpenASR contributors
+            Its own notices: licenses/OpenASR-NOTICE.txt
+  Source:   https://github.com/QuintinShaw/openasr (tag v0.3.0)
+  Build:    MSVC x64 with the "vulkan" feature. One line changed in
+            crates/openasr-core/build.rs, so that Vulkan is linked into the
+            program instead of downloaded. The change and the build steps are
+            in .github/workflows/openasr.yml of the EasyScribe source.
+  EasyScribe runs it as a separate program with its offline switch on.
 
-whisper.cpp 1.8.6 Vulkan command-line build
-  Files:    whispercpp/whisper-cli.exe, whispercpp/whisper.dll,
-            whispercpp/ggml.dll, whispercpp/ggml-base.dll,
-            whispercpp/ggml-cpu.dll, whispercpp/ggml-vulkan.dll
-  License:  MIT - licenses/whisper.cpp-MIT.txt
-  Source:   https://github.com/ggml-org/whisper.cpp
-  Build:    v1.8.6, MSVC x64, BUILD_SHARED_LIBS=ON, GGML_VULKAN=ON,
-            no source changes.
+ggml (compiled into openasr.exe)
+  License:  MIT - licenses/ggml-MIT.txt
+  Source:   https://github.com/QuintinShaw/openasr-ggml, a fork of
+            https://github.com/ggml-org/ggml
+
+TinyASR (live words; compiled into EasyScribe.exe)
+  License:  Apache License 2.0 - licenses/Apache-2.0.txt
+  Source:   https://github.com/dkaraush/tinyasr
+            (commit c2e03f26442ab2e4b9e14c3919a85eede2f86d84)
 
 Vulkan Loader 1.4.313.2
-  File:     whispercpp/vulkan-1.dll
+  File:     openasr/vulkan-1.dll
   License:  Apache License 2.0 - licenses/Vulkan-Loader-Apache-2.0.txt
   Source:   https://github.com/KhronosGroup/Vulkan-Loader
-  Shipped unmodified from the LunarG Vulkan SDK so whisper-cli can start on
-  PCs without a graphics driver and fall back to the CPU.
+  Shipped unmodified from the LunarG Vulkan SDK so openasr.exe can start on
+  PCs without a graphics driver and use the processor.
 
 Microsoft Visual C++ 2022 Redistributable (14.x)
-  Files:    whispercpp/vcruntime140.dll, vcruntime140_1.dll, msvcp140.dll,
+  Files:    openasr/vcruntime140.dll, vcruntime140_1.dll, msvcp140.dll,
             vcomp140.dll
   License:  Microsoft Visual Studio license terms
             licenses/Microsoft-VC-Redistributable.txt
   Source:   https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist
 
 sherpa-onnx 1.12.9 (compiled into EasyScribe.exe)
-  License:  Apache License 2.0 - licenses/sherpa-onnx-Apache-2.0.txt
+  License:  Apache License 2.0 - licenses/Apache-2.0.txt
   Source:   https://github.com/k2-fsa/sherpa-onnx
   Build:    Built from source with text-to-speech disabled. The GPL-3.0
             espeak-ng and piper components are not compiled into this build.
@@ -78,18 +87,27 @@ Rust dependencies (compiled into EasyScribe.exe)
   The app is built from the crates listed in Cargo.lock. Their licenses are
   predominantly MIT and Apache-2.0; each crate's license text is available
   from its crates.io package and source repository. The main runtime
-  dependencies are whisper-rs, sherpa-rs, cpal, rodio, hound, zip, serde,
+  dependencies are tinyasr, sherpa-rs, cpal, rodio, hound, zip, serde,
   chrono, regex, sha2, rfd, dirs, fs2 and log.
 
 
 Models
 ------
 
-Whisper large-v3-turbo (OpenAI)
-  Files:    whispercpp/ggml-large-v3-turbo-q5_0.bin (whisper.cpp conversion),
-            models/whisper/ (sherpa-onnx ONNX export)
-  License:  MIT - licenses/OpenAI-Whisper-model-MIT.txt
-  Source:   https://github.com/openai/whisper
+Cohere Transcribe 2.0 Nano (Cohere Labs)
+  File:     openasr/cohere-transcribe-2.0-nano-q8_0.oasr
+  License:  Apache License 2.0 - licenses/Apache-2.0.txt
+  Source:   https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano
+  Changed:  converted to 8-bit and to the OpenASR file format by the OpenASR
+            project, https://huggingface.co/OpenASR/cohere-transcribe-2.0-nano.
+            Not changed by EasyScribe.
+
+TinyASR English, Russian and Ukrainian model
+  Files:    models/live/en-ru-uk.tzf, models/live/silero_vad.onnx
+  License:  Apache License 2.0 - licenses/Apache-2.0.txt
+            The speech detector is Silero VAD: MIT - licenses/Silero-VAD-MIT.txt
+  Source:   https://github.com/dkaraush/tinyasr
+  Credit:   trained mainly on YODAS v3 by ESPnet (CC BY 3.0).
 
 Silero VAD
   File:     models/silero_vad.onnx

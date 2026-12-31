@@ -1,0 +1,67 @@
+OpenASR
+Copyright 2026 OpenASR contributors
+
+This product includes software developed as part of the OpenASR project,
+licensed under the Apache License, Version 2.0 (see the LICENSE file).
+
+===========================================================================
+Third-party components
+===========================================================================
+
+openasr-ggml
+  Path: crates/openasr-core/third_party/openasr-ggml
+  License: MIT (see that directory's LICENSE for the full text)
+
+  OpenASR's inference backend is a thin Rust layer built directly on ggml,
+  a fork maintained in the openasr-ggml repository. ggml originates from the
+  llama.cpp / whisper.cpp projects.
+
+      Copyright (c) 2023-2024 The ggml authors
+      Copyright (c) 2023-2024 Georgi Gerganov and contributors
+
+  We gratefully acknowledge Georgi Gerganov and the ggml / llama.cpp /
+  whisper.cpp communities. Their work is the computational core that makes
+  this project possible. Improvements to the fork are contributed back
+  upstream where applicable.
+
+FireRedVAD Stream-VAD
+  Path: crates/openasr-core/src/diarize/vad/assets/firered_stream_vad_16k.safetensors
+  License: Apache-2.0
+
+  OpenASR's sole neural Voice Activity Detection model: a causal (no
+  lookahead) FSMN DetectModel (16 kHz), backing realtime endpointing,
+  long-form speech slicing, and diarization. The vendored weights are the
+  upstream Stream-VAD/model.pth.tar checkpoint and Stream-VAD/cmvn.ark CMVN
+  stats re-serialized to safetensors; OpenASR reimplements the forward pass in
+  pure Rust. Source: https://huggingface.co/FireRedTeam/FireRedVAD and
+  https://github.com/FireRedTeam/FireRedASR2S (fireredvad package).
+
+      Copyright 2026 Xiaohongshu
+
+  We gratefully acknowledge the FireRedTeam for releasing a compact VAD model
+  under a permissive license.
+
+pyannote community-1 PLDA/LDA parameters
+  Path: crates/openasr-core/src/diarize/vbx/assets/community1_plda_f32.bin
+  License: CC-BY-4.0
+
+  The offline VBx-style diarization refinement includes PLDA/LDA numeric
+  parameters converted from the public Hugging Face bundle
+  pyannote-community/speaker-diarization-community-1 at revision
+  8a527374977391da736e0daaef26855d949d9685. Source files:
+  plda/plda.npz and plda/xvec_transform.npz. The upstream README credits the
+  PLDA model to the BUT Speech@FIT group.
+
+  OpenASR stores these arrays in a compact f32 runtime asset and implements the
+  resegmentation logic independently in Rust; no BUT VBx source code is
+  vendored or copied.
+
+JFK inaugural address audio (jfk.wav)
+  Path: fixtures/jfk.wav
+  License: public domain (US Government work); distributed via the MIT-licensed
+  llama.cpp / whisper.cpp repositories
+
+  The committed test/demo audio clip is `samples/jfk.wav` from the ggml-org
+  llama.cpp / whisper.cpp projects: a public-domain excerpt of John F. Kennedy's
+  1961 inaugural address. OpenASR uses it as the single fixture for examples,
+  the benchmark clip, and the test suite.

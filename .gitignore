@@ -6,9 +6,9 @@ build/
 models/
 /models
 
-# whisper.cpp binary + GGUF model (large binaries — built/downloaded locally)
-whispercpp/
-/whispercpp
+# Speech program and its model (built by .github/workflows/openasr.yml)
+/openasr/
+/payload/
 
 # ffmpeg binaries (downloaded by build script)
 tools/ffmpeg/

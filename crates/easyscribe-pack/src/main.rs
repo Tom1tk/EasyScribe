@@ -6,7 +6,7 @@
 //!
 //! With `--update` it writes the small update exe instead: the same manifest,
 //! but the downloaded models and ffmpeg are left out and reused from an
-//! earlier EasyScribe 4 runtime on the user's computer.
+//! earlier EasyScribe 5 runtime on the user's computer.
 //!
 //! ```text
 //! cargo run -p easyscribe-pack --release -- \

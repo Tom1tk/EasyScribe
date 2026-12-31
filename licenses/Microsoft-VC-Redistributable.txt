@@ -1,7 +1,7 @@
 Microsoft Visual C++ 2022 Redistributable (14.x)
 =================================================
 
-EasyScribe ships these Microsoft runtime files beside whisper-cli.exe:
+EasyScribe ships these Microsoft runtime files beside openasr.exe:
 
   vcruntime140.dll
   vcruntime140_1.dll

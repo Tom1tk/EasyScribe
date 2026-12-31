@@ -652,7 +652,7 @@ fn extract_zip_with_progress<R: Read, F: FnMut(&str, f32)>(
 /// leaves out (a new computer, a cleared cache, or a release with new models).
 fn update_needs_full_exe(version: &str) -> Error {
     Error::Payload(format!(
-        "This is the small EasyScribe update. It reuses the speech models from an earlier EasyScribe 4 on this computer, and they were not found. Download the full EasyScribe-v{version}.exe instead."
+        "This is the small EasyScribe update. It reuses the speech models from an earlier EasyScribe 5 on this computer, and they were not found. Download the full EasyScribe-v{version}.exe instead."
     ))
 }
 
