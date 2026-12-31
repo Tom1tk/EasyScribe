@@ -104,7 +104,16 @@ fi
 cp "$built/ffmpeg" "$built/ffprobe" "$runtime/ffmpeg/"
 
 cp -R assets licenses LICENSE "$runtime/"
-rm "$runtime/assets/EasyScribe.ico" "$runtime"/licenses/{FFmpeg-GPL-3.0,Microsoft-VC-Redistributable,Vulkan-Loader-Apache-2.0}.txt
+rm "$runtime/assets/EasyScribe.ico" "$runtime"/licenses/{FFmpeg-GPL-3.0,Microsoft-VC-Redistributable}.txt
+if [ $system = linux ]; then
+  # openasr does not start without these two, and not every PC has them.
+  cp -L /usr/lib/x86_64-linux-gnu/{libvulkan.so.1,libgomp.so.1} "$runtime/openasr/"
+  patchelf --set-rpath '$ORIGIN' "$runtime/openasr/openasr"
+  cp /usr/share/common-licenses/GPL-3 "$runtime/licenses/GPL-3.0.txt"
+  cp /usr/share/doc/libgomp1/copyright "$runtime/licenses/libgomp-copyright.txt"
+else
+  rm "$runtime/licenses/Vulkan-Loader-Apache-2.0.txt"
+fi
 cp "$built/COPYING.LGPLv2.1" "$runtime/licenses/FFmpeg-LGPL-2.1.txt"
 cp "$built/LICENSE.md" "$runtime/licenses/FFmpeg-LICENSE.md"
 
@@ -142,7 +151,9 @@ else
   export APPIMAGE_EXTRACT_AND_RUN=1
   bundle --format deb --format appimage --appimagetool "$PWD/$downloads/appimagetool" \
     --appimage-runtime-file "$PWD/$downloads/appimage-runtime"
-  mv "$work"/out/*.deb "dist/EasyScribe-$tag-linux-x64.deb"
+  # Rune leaves the folders out of the .deb, and dpkg then refuses it.
+  dpkg-deb -R "$work"/out/*.deb "$work/deb"
+  dpkg-deb --root-owner-group -Zgzip -b "$work/deb" "dist/EasyScribe-$tag-linux-x64.deb"
   mv "$work"/out/*.AppImage "dist/EasyScribe-$tag-linux-x64.AppImage"
 fi
 ls -l dist

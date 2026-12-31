@@ -174,6 +174,11 @@ fn main() {
         on_key: Some(on_key),
     };
     rune::App::new(spec)
+        // Mac: a normal title bar. By default the window buttons lie on the tabs.
+        .chrome(rune::Chrome {
+            full_size_content: false,
+            ..rune::Chrome::DEFAULT
+        })
         .on_window(move |window| {
             platform::set_window_icon(window);
             log::info!(
