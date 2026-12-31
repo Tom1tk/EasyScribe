@@ -101,9 +101,11 @@ fn split_long(mut samples: &[f32]) -> Vec<&[f32]> {
     while samples.len() > MAX {
         let energy = |window: &[f32]| window.iter().map(|s| s * s).sum::<f32>();
         let quietest = samples[SEARCH_FROM..MAX]
-            .chunks_exact(WINDOW)
+            .as_chunks::<WINDOW>()
+            .0
+            .iter()
             .enumerate()
-            .min_by(|(_, a), (_, b)| energy(a).total_cmp(&energy(b)))
+            .min_by(|(_, a), (_, b)| energy(*a).total_cmp(&energy(*b)))
             .map_or(0, |(index, _)| index);
         let (part, rest) = samples.split_at(SEARCH_FROM + quietest * WINDOW + WINDOW / 2);
         parts.push(part);
