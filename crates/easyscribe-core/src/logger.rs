@@ -146,7 +146,7 @@ pub fn newest_log(logs_dir: &Path) -> Option<std::path::PathBuf> {
         .max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok())
 }
 
-/// Remove temporary WAV and JSON files, at startup and at exit.
+/// Remove temporary WAV and JSON files and speech work folders, at startup and at exit.
 pub fn clean_temp_files(temp_dir: &Path) {
     let Ok(entries) = std::fs::read_dir(temp_dir) else {
         return;
@@ -159,6 +159,12 @@ pub fn clean_temp_files(temp_dir: &Path) {
             .map(str::to_ascii_lowercase);
         if matches!(ext.as_deref(), Some("wav" | "json")) {
             let _ = std::fs::remove_file(path);
+        } else if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(crate::openasr::WORK_PREFIX)
+        {
+            let _ = std::fs::remove_dir_all(path);
         }
     }
 }

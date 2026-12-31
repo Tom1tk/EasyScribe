@@ -16,7 +16,7 @@ use crate::transcript::{
     speech_seconds, write_transcript,
 };
 use crate::vad::pad_and_clamp;
-use crate::{Error, Paths, Reporter, Result, whispercpp};
+use crate::{Error, Paths, Reporter, Result, openasr, whispercpp};
 
 #[derive(Debug, Clone)]
 pub struct TranscribeRequest<'a> {
@@ -54,7 +54,18 @@ pub fn transcribe(
     ));
 
     let started = Instant::now();
-    let (raw_segments, engine_name) = if whispercpp::is_available(paths) {
+    let raw_segments = if openasr::is_available(paths) {
+        reporter.log(&format!(
+            "[Transcribe] timestamps: {}, speakers: {}",
+            on_off(request.add_timestamps),
+            on_off(request.diarize)
+        ));
+        let segments = openasr::transcribe_file(paths, request.audio_path, cancel, reporter)?;
+        for segment in &segments {
+            reporter.log(&segment.text);
+        }
+        segments
+    } else if whispercpp::is_available(paths) {
         reporter.log(&format!(
             "[Transcribe] engine: {} (beam_size={}), timestamps: {}, speakers: {}",
             whispercpp::engine_label(paths),
@@ -70,7 +81,7 @@ pub fn transcribe(
         for segment in &segments {
             reporter.log(&segment.text);
         }
-        (segments, "whisper.cpp")
+        segments
     } else {
         engine.ensure_loaded(reporter.as_ref())?;
         let (samples, sample_rate) = load_wav_float32(request.audio_path)
@@ -115,7 +126,7 @@ pub fn transcribe(
                 fmt_duration(duration)
             ));
         }
-        (segments, "sherpa-onnx")
+        segments
     };
 
     let word_count: usize = raw_segments
@@ -128,7 +139,6 @@ pub fn transcribe(
         word_count,
         fmt_duration(started.elapsed().as_secs_f64())
     ));
-    let _ = engine_name;
 
     let transcript_text = if request.diarize && !raw_segments.is_empty() {
         match speaker_transcript(

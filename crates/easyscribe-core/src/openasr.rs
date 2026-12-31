@@ -1,0 +1,454 @@
+//! File transcription through the bundled `openasr` child process (Cohere
+//! Transcribe 2.0 Nano).
+//!
+//! The model returns text without times and is most accurate on short clips,
+//! so the recording is cut at its pauses. Each piece's text is then split where
+//! a sentence ends at a pause, which keeps two voices in separate segments.
+//! A child process means a crash cannot take the app down and Stop is a process
+//! kill.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::config::{VAD_CHUNK_SAMPLES as WINDOW, VAD_SAMPLE_RATE};
+use crate::model::Segment;
+use crate::report::CancelToken;
+use crate::{Error, Paths, Reporter, Result};
+
+const RATE: usize = VAD_SAMPLE_RATE as usize;
+/// Speech shorter than this is joined to what follows: the model mishears short
+/// remarks without context.
+const MIN_PIECE: usize = 7 * RATE;
+const MAX_PIECE: usize = 12 * RATE;
+/// Pauses up to this length stay in the audio; the middle of longer ones is skipped.
+const LONG_PAUSE: usize = 2 * RATE;
+/// Below this peak a recording is digital silence, where the model invents text.
+const SILENCE_PEAK: f32 = 0.01;
+/// Work folders start with this, so a crash's leftovers are found at startup.
+pub(crate) const WORK_PREFIX: &str = "speech-";
+
+pub const ENGINE_LABEL: &str = "Cohere Transcribe 2.0 Nano";
+
+pub fn is_available(paths: &Paths) -> bool {
+    paths.openasr_bin.is_file() && paths.openasr_model.is_file()
+}
+
+/// A start and end, in samples.
+type Span = (usize, usize);
+
+/// One stretch of audio to decode, and the speech between its pauses.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Piece {
+    audio: Span,
+    speech: Vec<Span>,
+}
+
+/// Holds private audio and text, so it goes on success, failure and Stop.
+struct WorkDir(PathBuf);
+
+impl Drop for WorkDir {
+    fn drop(&mut self) {
+        if let Err(error) = std::fs::remove_dir_all(&self.0) {
+            log::warn!("Could not remove the speech work folder: {error}");
+        }
+    }
+}
+
+pub fn transcribe_file(
+    paths: &Paths,
+    audio_path: &Path,
+    cancel: &CancelToken,
+    reporter: &Arc<dyn Reporter>,
+) -> Result<Vec<Segment>> {
+    cancel.check()?;
+    let rate = crate::audio::wav_sample_rate(audio_path)
+        .map_err(|e| Error::Transcription(format!("Could not load audio: {e}")))?;
+    if rate as usize != RATE {
+        return Err(Error::Transcription(format!(
+            "The speech model needs 16 kHz audio, got {rate} Hz"
+        )));
+    }
+    reporter.log("[Transcribe] Checking for speech…");
+    let pieces = find_pieces(paths, audio_path, cancel)?;
+    if pieces.is_empty() {
+        reporter.progress(1.0);
+        reporter.log("[Transcribe] No speech found. Nothing to transcribe.");
+        return Ok(Vec::new());
+    }
+
+    // The pieces are a second copy of the audio.
+    let needed = std::fs::metadata(audio_path)?.len();
+    if crate::outputs::free_space(&paths.temp_dir).is_some_and(|free| free < needed) {
+        return Err(Error::Transcription(format!(
+            "Not enough disk space for temporary files: {} MB needed",
+            needed.div_ceil(1024 * 1024)
+        )));
+    }
+    let work = WorkDir(
+        paths
+            .temp_dir
+            .join(format!("{WORK_PREFIX}{}", uuid::Uuid::new_v4().simple())),
+    );
+    for name in ["in", "out", "home"] {
+        std::fs::create_dir_all(work.0.join(name))?;
+    }
+    write_pieces(audio_path, &pieces, &work.0.join("in"), cancel)?;
+    if has_graphics_card(paths, &work.0) {
+        reporter.log(&format!("[Transcribe] {ENGINE_LABEL} on the graphics card"));
+        match run(paths, &work.0, &pieces, "auto", cancel, reporter) {
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(error) => {
+                log::warn!("The graphics card failed: {error}");
+                reporter.log("[Transcribe] The graphics card failed. Using the processor…");
+                std::fs::remove_dir_all(work.0.join("out"))?;
+                std::fs::create_dir(work.0.join("out"))?;
+                run(paths, &work.0, &pieces, "cpu", cancel, reporter)?;
+            }
+            Ok(()) => {}
+        }
+    } else {
+        reporter.log(&format!("[Transcribe] {ENGINE_LABEL} on the processor"));
+        run(paths, &work.0, &pieces, "cpu", cancel, reporter)?;
+    }
+
+    let mut segments = Vec::new();
+    for (index, piece) in pieces.iter().enumerate() {
+        let text = std::fs::read_to_string(work.0.join(format!("out/{index:06}.wav.txt")))
+            .map_err(|e| {
+                Error::Transcription(format!(
+                    "The speech model returned nothing for the part at {}: {e}",
+                    crate::ffmpeg::fmt_duration(piece.audio.0 as f64 / RATE as f64)
+                ))
+            })?;
+        segments.extend(split_at_pauses(text.trim(), &piece.speech));
+    }
+    Ok(segments)
+}
+
+/// Start a new segment where a sentence ends close to a pause. The model gives
+/// no times, so a sentence's end is estimated from its share of the text.
+fn split_at_pauses(text: &str, speech: &[Span]) -> Vec<Segment> {
+    const TOLERANCE: f64 = RATE as f64;
+    if text.is_empty() || speech.is_empty() {
+        return Vec::new();
+    }
+    let seconds = |sample: usize| sample as f64 / RATE as f64;
+    let spoken: usize = speech.iter().map(|(start, end)| end - start).sum();
+    let (mut segments, mut from, mut first) = (Vec::new(), 0, 0);
+    let sentence_ends = text
+        .match_indices(['.', '?', '!'])
+        .map(|(index, _)| index + 1)
+        .filter(|&end| text[end..].starts_with(' '));
+    for end in sentence_ends {
+        let estimate = spoken as f64 * end as f64 / text.len() as f64;
+        let mut heard = 0;
+        let nearest = speech[..speech.len() - 1]
+            .iter()
+            .enumerate()
+            .map(|(index, (start, end))| {
+                heard += end - start;
+                (index, (heard as f64 - estimate).abs())
+            })
+            .filter(|&(index, distance)| index >= first && distance <= TOLERANCE)
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((last, _)) = nearest {
+            segments.push(Segment::new(
+                seconds(speech[first].0),
+                seconds(speech[last].1),
+                text[from..end].trim(),
+            ));
+            (from, first) = (end, last + 1);
+        }
+    }
+    segments.push(Segment::new(
+        seconds(speech[first].0),
+        seconds(speech[speech.len() - 1].1),
+        text[from..].trim(),
+    ));
+    segments
+}
+
+/// Find the speech and choose where to cut, reading the file in small blocks.
+fn find_pieces(paths: &Paths, audio_path: &Path, cancel: &CancelToken) -> Result<Vec<Piece>> {
+    let mut detector = crate::sherpa_engine::build_vad_with(paths, 60.0, 0.4, 0.16, 0.25)?;
+    let mut speech = Vec::new();
+    let mut levels = Vec::new();
+    let mut peak = 0.0_f32;
+    let mut total = 0;
+    crate::audio::for_each_wav_block(audio_path, WINDOW, |block| {
+        cancel.check()?;
+        total += block.len();
+        peak = block.iter().fold(peak, |peak, s| peak.max(s.abs()));
+        levels.push(block.iter().map(|s| s * s).sum::<f32>());
+        let mut window = block.to_vec();
+        window.resize(WINDOW, 0.0);
+        detector.accept_waveform(window);
+        crate::sherpa_engine::drain_vad(&mut detector, &mut speech);
+        Ok(true)
+    })?;
+    detector.flush();
+    crate::sherpa_engine::drain_vad(&mut detector, &mut speech);
+    if speech.is_empty() && peak >= SILENCE_PEAK {
+        // The detector can miss quiet speech. Decode everything rather than
+        // hand back an empty transcript.
+        log::warn!("No speech detected, but the audio is not silent; decoding all of it");
+        speech.push((0, total));
+    }
+    Ok(plan(&speech, &levels, total))
+}
+
+/// Turn detected speech into pieces of at most [`MAX_PIECE`], cut in pauses
+/// where there is one and at the quietest moment where there is not.
+/// `levels` is the energy of each [`WINDOW`] samples.
+fn plan(speech: &[Span], levels: &[f32], total: usize) -> Vec<Piece> {
+    let mut joined: Vec<Vec<Span>> = Vec::new();
+    for &(start, end) in speech {
+        let end = end.min(total);
+        match joined.last_mut() {
+            Some(group)
+                if group[group.len() - 1].1 - group[0].0 < MIN_PIECE
+                    && start.saturating_sub(group[group.len() - 1].1) < LONG_PAUSE
+                    && end - group[0].0 <= MAX_PIECE =>
+            {
+                group.push((start, end));
+            }
+            _ => joined.push(vec![(start.min(end), end)]),
+        }
+    }
+
+    let mut pieces = Vec::new();
+    let mut before = 0;
+    for (index, group) in joined.iter().enumerate() {
+        let (start, end) = (group[0].0, group[group.len() - 1].1);
+        let after = joined.get(index + 1).map_or(total, |next| next[0].0);
+        let pad = LONG_PAUSE / 2;
+        let mut from = start - (start.saturating_sub(before) / 2).min(pad);
+        let to = end + (after.saturating_sub(end) / 2).min(pad);
+        before = end;
+        while from < to {
+            let cut = if to - from > MAX_PIECE {
+                quietest(levels, from + MAX_PIECE / 2, from + MAX_PIECE)
+            } else {
+                to
+            };
+            pieces.push(Piece {
+                audio: (from, cut),
+                speech: group
+                    .iter()
+                    .map(|&(start, end)| (start.max(from), end.min(cut)))
+                    .filter(|(start, end)| start < end)
+                    .collect(),
+            });
+            from = cut;
+        }
+    }
+    pieces
+}
+
+/// The middle of the quietest 0.1 s or so between two sample positions.
+fn quietest(levels: &[f32], from: usize, to: usize) -> usize {
+    (from.div_ceil(WINDOW) + 1..(to / WINDOW).min(levels.len()) - 1)
+        .min_by(|&a, &b| {
+            let around = |i: usize| levels[i - 1..=i + 1].iter().sum::<f32>();
+            around(a).total_cmp(&around(b))
+        })
+        .map_or(to, |window| window * WINDOW + WINDOW / 2)
+}
+
+fn write_pieces(audio: &Path, pieces: &[Piece], dir: &Path, cancel: &CancelToken) -> Result<()> {
+    let (mut next, mut position, mut samples) = (0, 0, Vec::new());
+    crate::audio::for_each_wav_block(audio, RATE, |block| {
+        cancel.check()?;
+        let end = position + block.len();
+        while let Some(piece) = pieces.get(next) {
+            let (from, to) = (piece.audio.0.max(position), piece.audio.1.min(end));
+            if from < to {
+                samples.extend(
+                    block[from - position..to - position]
+                        .iter()
+                        .map(|s| (s * 32768.0) as i16),
+                );
+            }
+            if piece.audio.1 > end {
+                break;
+            }
+            crate::audio::write_mono_i16(
+                &dir.join(format!("{next:06}.wav")),
+                VAD_SAMPLE_RATE,
+                &samples,
+            )?;
+            samples.clear();
+            next += 1;
+        }
+        position = end;
+        Ok(next < pieces.len())
+    })
+}
+
+fn command(paths: &Paths, work: &Path) -> Command {
+    let mut command = Command::new(&paths.openasr_bin);
+    command
+        .env("OPENASR_OFFLINE", "1")
+        .env("OPENASR_HOME", work.join("home"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
+/// Graphics built into the processor is slower than the processor itself, so
+/// only a separate card counts. `doctor` lists one as `Vulkan0 (gpu, …)`.
+fn has_graphics_card(paths: &Paths, work: &Path) -> bool {
+    match command(paths, work)
+        .arg("doctor")
+        .stdout(Stdio::piped())
+        .output()
+    {
+        Ok(output) => String::from_utf8_lossy(&output.stdout).contains(" (gpu, "),
+        Err(error) => {
+            log::warn!("Could not list the graphics cards: {error}");
+            false
+        }
+    }
+}
+
+/// Decode every piece in `work/in` into `work/out`.
+fn run(
+    paths: &Paths,
+    work: &Path,
+    pieces: &[Piece],
+    backend: &str,
+    cancel: &CancelToken,
+    reporter: &Arc<dyn Reporter>,
+) -> Result<()> {
+    let out = work.join("out");
+    let log_path = work.join("log.txt");
+    let mut child = command(paths, work)
+        .args(["transcribe", "--offline", "-l", "en", "-f", "text"])
+        .args(["--jobs", "1", "--model-pack"])
+        .arg(&paths.openasr_model)
+        .arg("--output")
+        .arg(&out)
+        .arg(work.join("in"))
+        .env("OPENASR_GGML_BACKEND", backend)
+        .env(
+            "OPENASR_GGML_CPU_THREADS",
+            crate::config::num_threads().to_string(),
+        )
+        .stderr(std::fs::File::create(&log_path)?)
+        .spawn()
+        .map_err(|e| Error::Transcription(format!("The speech model could not start: {e}")))?;
+    #[cfg(windows)]
+    crate::win_job::assign(&child);
+
+    let last = pieces.last().map_or(1, |piece| piece.audio.1).max(1);
+    let mut done = 0;
+    let status = loop {
+        if cancel.is_cancelled() {
+            crate::whispercli::kill_and_reap(&mut child);
+            return Err(Error::Cancelled);
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(error) => {
+                crate::whispercli::kill_and_reap(&mut child);
+                return Err(error.into());
+            }
+        }
+        // Pieces are decoded in order, one text file each.
+        while done < pieces.len() && out.join(format!("{done:06}.wav.txt")).is_file() {
+            done += 1;
+            reporter.progress(pieces[done - 1].audio.1 as f64 / last as f64);
+        }
+    };
+    if status.success() {
+        reporter.progress(1.0);
+        return Ok(());
+    }
+    let log = String::from_utf8_lossy(&std::fs::read(&log_path).unwrap_or_default()).into_owned();
+    let lines: Vec<&str> = log.lines().collect();
+    Err(Error::Transcription(format!(
+        "The speech model stopped with code {:?}.\n\n{}",
+        status.code(),
+        lines[lines.len().saturating_sub(20)..].join("\n")
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const S: usize = RATE;
+
+    #[test]
+    fn pieces_keep_short_pauses_skip_long_ones_and_stay_under_the_limit() {
+        let total = 100 * S;
+        let mut levels = vec![1.0; total / WINDOW];
+        levels[60 * S / WINDOW - 1..=60 * S / WINDOW + 1].fill(0.0);
+        // A short remark joins its neighbour; 30 s of speech without a pause follows a long one.
+        let speech = [
+            (S, 2 * S),
+            (3 * S, 8 * S),
+            (9 * S, 15 * S),
+            (50 * S, 80 * S),
+        ];
+        let pieces = plan(&speech, &levels, total);
+
+        assert_eq!(pieces[0].audio, (S / 2, 8 * S + S / 2));
+        assert_eq!(pieces[0].speech, [(S, 2 * S), (3 * S, 8 * S)]);
+        assert_eq!(pieces[1].audio, (8 * S + S / 2, 16 * S));
+        assert_eq!(pieces[2].audio.0, 49 * S);
+        assert_eq!(pieces[2].speech[0].0, 50 * S);
+        assert!(pieces[2].audio.1.abs_diff(60 * S) < WINDOW);
+        assert_eq!(pieces.last().unwrap().audio.1, 81 * S);
+        assert!(pieces.iter().all(|p| p.audio.1 - p.audio.0 <= MAX_PIECE));
+        assert!(pieces[2..].windows(2).all(|p| p[0].audio.1 == p[1].audio.0));
+        assert!(plan(&[], &levels, total).is_empty());
+    }
+
+    #[test]
+    fn text_splits_only_where_a_sentence_ends_at_a_pause() {
+        let text = "Can you do it? Of course. It is up, by a lot.";
+        // Pauses after the question and inside the last sentence.
+        let speech = [(S, 3 * S), (4 * S, 7 * S + S / 2), (8 * S, 9 * S)];
+        let split = split_at_pauses(text, &speech);
+        let read: Vec<_> = split.iter().map(|s| (s.start, s.end, &*s.text)).collect();
+        assert_eq!(
+            read,
+            [
+                (1.0, 3.0, "Can you do it?"),
+                (4.0, 9.0, "Of course. It is up, by a lot.")
+            ]
+        );
+        assert!(split_at_pauses("", &speech).is_empty());
+    }
+
+    #[test]
+    fn written_pieces_hold_exactly_their_own_audio() {
+        let dir = std::env::temp_dir().join(format!("es-pieces-{}", uuid::Uuid::new_v4()));
+        let audio: Vec<i16> = (0..3 * S).map(|i| (i % 30_000) as i16).collect();
+        let source = dir.join("source.wav");
+        crate::audio::write_mono_i16(&source, S as u32, &audio).unwrap();
+        let ranges = [(100, 900), (900, S + 50), (2 * S, 3 * S)];
+        let pieces = ranges.map(|audio| Piece {
+            audio,
+            speech: vec![audio],
+        });
+        write_pieces(&source, &pieces, &dir, &CancelToken::new()).unwrap();
+        for (index, (from, to)) in ranges.into_iter().enumerate() {
+            let mut wav = hound::WavReader::open(dir.join(format!("{index:06}.wav"))).unwrap();
+            let read: Vec<i16> = wav.samples().map(|s| s.unwrap()).collect();
+            assert_eq!(read, audio[from..to]);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

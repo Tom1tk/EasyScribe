@@ -1,4 +1,4 @@
-use easyscribe_core::{CancelToken, Paths, Reporter, SilentReporter, whispercpp};
+use easyscribe_core::{CancelToken, Paths, Reporter, SilentReporter, openasr, whispercpp};
 use std::sync::Arc;
 
 struct Print;
@@ -21,6 +21,13 @@ fn main() {
     let _ = Print;
     let segments = if mode == "cli" {
         whispercpp::transcribe_file(
+            &base,
+            std::path::Path::new(&wav),
+            &CancelToken::new(),
+            &reporter,
+        )
+    } else if mode == "openasr" {
+        openasr::transcribe_file(
             &base,
             std::path::Path::new(&wav),
             &CancelToken::new(),

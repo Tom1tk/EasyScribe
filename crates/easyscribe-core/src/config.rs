@@ -54,6 +54,8 @@ pub struct Paths {
     pub ffmpeg_dir: PathBuf,
     pub ffmpeg_bin: PathBuf,
     pub ffprobe_bin: PathBuf,
+    pub openasr_bin: PathBuf,
+    pub openasr_model: PathBuf,
     pub whispercpp_dir: PathBuf,
     pub whispercpp_bin: PathBuf,
     pub whispercpp_model: PathBuf,
@@ -126,6 +128,7 @@ impl Paths {
         } else {
             "whisper-cli"
         });
+        let openasr_dir = base.join("openasr");
         let logs_dir = data_dir.join("logs");
         let temp_dir = data_dir.join("temp");
         let recordings_work_dir = data_dir.join("recordings");
@@ -146,6 +149,12 @@ impl Paths {
             ffmpeg_bin,
             ffprobe_bin,
             ffmpeg_dir,
+            openasr_bin: openasr_dir.join(if cfg!(windows) {
+                "openasr.exe"
+            } else {
+                "openasr"
+            }),
+            openasr_model: openasr_dir.join("cohere-transcribe-2.0-nano-q8_0.oasr"),
             whispercpp_bin,
             whispercpp_model: whispercpp_dir.join("ggml-large-v3-turbo-q5_0.bin"),
             whispercpp_dir,

@@ -431,7 +431,7 @@ fn run_selftest(paths: &Paths) -> i32 {
         let (samples, _) = easyscribe_core::audio::load_wav_float32(&wav)?;
         let mut padded = vec![0.0_f32; 30 * 16_000];
         padded.extend_from_slice(&samples);
-        let mut detector = sherpa_engine::build_vad_with(paths, 90.0, 0.4, 0.16)?;
+        let mut detector = sherpa_engine::build_vad_with(paths, 90.0, 0.4, 0.16, 0.5)?;
         if !sherpa_engine::has_speech(&mut detector, &padded, &CancelToken::new())? {
             return Err(easyscribe_core::Error::Transcription(
                 "the speech gate missed speech after 30 s of silence".into(),

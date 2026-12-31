@@ -117,7 +117,13 @@ fn split_long(mut samples: &[f32]) -> Vec<&[f32]> {
 
 /// Build a Silero VAD detector with the shared tuning.
 pub fn build_vad(paths: &Paths, buffer_seconds: f32) -> Result<SileroVad> {
-    build_vad_with(paths, buffer_seconds, VAD_THRESHOLD, VAD_MIN_SPEECH_SEC)
+    build_vad_with(
+        paths,
+        buffer_seconds,
+        VAD_THRESHOLD,
+        VAD_MIN_SPEECH_SEC,
+        VAD_MIN_SILENCE_SEC,
+    )
 }
 
 /// Build a VAD detector with explicit tuning. The pre-whisper speech gate uses
@@ -127,6 +133,7 @@ pub fn build_vad_with(
     buffer_seconds: f32,
     threshold: f32,
     min_speech_duration: f32,
+    min_silence_duration: f32,
 ) -> Result<SileroVad> {
     if !paths.vad_model.is_file() {
         return Err(Error::ModelNotFound(format!(
@@ -136,7 +143,7 @@ pub fn build_vad_with(
     }
     let config = SileroVadConfig {
         model: model_path(&paths.vad_model, "VAD model")?,
-        min_silence_duration: VAD_MIN_SILENCE_SEC,
+        min_silence_duration,
         min_speech_duration,
         max_speech_duration: VAD_MAX_SPEECH_SEC,
         threshold,
@@ -298,7 +305,7 @@ pub fn file_segments(
     Ok(bounds)
 }
 
-fn drain_vad(detector: &mut SileroVad, bounds: &mut Vec<(usize, usize)>) {
+pub(crate) fn drain_vad(detector: &mut SileroVad, bounds: &mut Vec<(usize, usize)>) {
     while !detector.is_empty() {
         let segment = detector.front();
         let start = segment.start.max(0) as usize;

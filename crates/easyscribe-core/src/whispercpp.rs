@@ -250,7 +250,7 @@ pub(crate) fn speech_regions(
     }
     // The pre-whisper gate is deliberately a little more sensitive than live
     // mode: 0.4 / 160 ms keeps quiet first words while still trimming silence.
-    let mut detector = match crate::sherpa_engine::build_vad_with(paths, 60.0, 0.4, 0.16) {
+    let mut detector = match crate::sherpa_engine::build_vad_with(paths, 60.0, 0.4, 0.16, 0.5) {
         Ok(detector) => detector,
         Err(error) => {
             log::warn!("Speech gate unavailable, decoding the whole file: {error}");
@@ -673,7 +673,7 @@ mod tests {
             started.elapsed().as_secs_f64(),
             samples.len() as f64 / 16_000.0
         );
-        let mut vad = crate::sherpa_engine::build_vad_with(&base, 60.0, 0.4, 0.16).unwrap();
+        let mut vad = crate::sherpa_engine::build_vad_with(&base, 60.0, 0.4, 0.16, 0.5).unwrap();
         let started = std::time::Instant::now();
         let has_speech = crate::sherpa_engine::has_speech(&mut vad, &samples, &cancel).unwrap();
         println!(

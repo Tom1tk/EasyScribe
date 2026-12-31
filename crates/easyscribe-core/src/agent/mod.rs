@@ -79,7 +79,9 @@ impl Runtime {
         let access: jobs::AccessCheck =
             Arc::new(move || Settings::load(&settings_file).load_agent_access());
         let paths = prepared.paths;
-        let engine = if crate::whispercpp::is_available(&paths) {
+        let engine = if crate::openasr::is_available(&paths) {
+            crate::openasr::ENGINE_LABEL.to_string()
+        } else if crate::whispercpp::is_available(&paths) {
             format!("whisper.cpp ({})", crate::whispercpp::engine_label(&paths))
         } else {
             "sherpa-onnx (CPU)".to_string()

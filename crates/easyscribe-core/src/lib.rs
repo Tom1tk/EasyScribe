@@ -14,6 +14,7 @@ pub mod local_diarize;
 pub mod logger;
 pub mod mic;
 pub mod offline;
+pub mod openasr;
 pub mod outputs;
 pub mod payload;
 pub mod recovery;

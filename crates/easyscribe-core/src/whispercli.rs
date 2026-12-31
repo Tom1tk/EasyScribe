@@ -196,7 +196,7 @@ fn run_probe(mut command: Command, timeout: Duration, cancel: &CancelToken) -> O
 /// Kill a child and give it a bounded time to exit. A GPU driver stuck in
 /// kernel mode can make `wait()` hang forever; the job object reaps the child
 /// when the app exits, so returning without a complete reap is safer.
-fn kill_and_reap(child: &mut std::process::Child) -> bool {
+pub(crate) fn kill_and_reap(child: &mut std::process::Child) -> bool {
     let _ = child.kill();
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
@@ -297,7 +297,7 @@ pub fn transcribe_file(
     // confirmed segment instead of scanning every minute of a long file.
     reporter.log("[whisper.cpp] Checking for speech…");
     let gate_started = Instant::now();
-    let mut detector = match crate::sherpa_engine::build_vad_with(paths, 60.0, 0.4, 0.16) {
+    let mut detector = match crate::sherpa_engine::build_vad_with(paths, 60.0, 0.4, 0.16, 0.5) {
         Ok(detector) => Some(detector),
         Err(error) => {
             log::warn!("Speech gate unavailable, decoding the whole file: {error}");
