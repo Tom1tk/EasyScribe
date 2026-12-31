@@ -314,16 +314,38 @@ mod tests {
         }
     }
 
-    /// Hands over one line per read, a little apart, the way an agent waits
-    /// for each answer before its next call.
-    struct SlowLines(VecDeque<Vec<u8>>);
+    /// Hands over one line per read, once the line before it has its answer,
+    /// the way an agent waits before its next call.
+    struct SlowLines {
+        lines: VecDeque<Vec<u8>>,
+        out: Captured,
+        waiting_for: Option<i64>,
+    }
+
+    impl SlowLines {
+        fn answered(&self, id: i64) -> bool {
+            String::from_utf8_lossy(&lock(&self.out.0))
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .any(|message| message["id"] == id)
+        }
+    }
 
     impl std::io::Read for SlowLines {
         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            let Some(line) = self.0.pop_front() else {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while let Some(id) = self.waiting_for
+                && !self.answered(id)
+            {
+                assert!(std::time::Instant::now() < deadline, "no answer to {id}");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let Some(line) = self.lines.pop_front() else {
                 return Ok(0);
             };
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            self.waiting_for = serde_json::from_slice::<Value>(&line)
+                .ok()
+                .and_then(|message| message["id"].as_i64());
             assert!(line.len() <= buf.len());
             buf[..line.len()].copy_from_slice(&line);
             Ok(line.len())
@@ -360,7 +382,11 @@ mod tests {
             workspace: None,
         };
         serve(
-            BufReader::new(SlowLines(input)),
+            BufReader::new(SlowLines {
+                lines: input,
+                out: out.clone(),
+                waiting_for: None,
+            }),
             out.clone(),
             Box::new(move || Ok(prepared)),
         );
