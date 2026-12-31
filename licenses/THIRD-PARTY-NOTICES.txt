@@ -11,7 +11,22 @@ Source code of EasyScribe: https://github.com/Tom1tk/EasyScribe
 Programs and libraries
 ----------------------
 
-FFmpeg 7.1.1 (ffmpeg.exe, ffprobe.exe in the "ffmpeg" folder)
+The Mac and Linux packages differ from the Windows program in these parts:
+
+  FFmpeg 7.1.6 (ffmpeg, ffprobe in the "ffmpeg" folder)
+    License:  GNU Lesser General Public License version 2.1 or later
+              licenses/FFmpeg-LGPL-2.1.txt, licenses/FFmpeg-LICENSE.md
+    Source:   https://ffmpeg.org/releases/ffmpeg-7.1.6.tar.xz, unmodified
+    Build:    without network code, GPL parts or other libraries. The options
+              are in scripts/package-unix.sh of the EasyScribe source.
+    EasyScribe runs ffmpeg as a separate program.
+  OpenASR 0.3.0 is the program from its own release page, unmodified.
+  The Vulkan Loader and the Microsoft Visual C++ files are not included.
+
+Everything else below applies to all systems. Where it says EasyScribe.exe or
+openasr.exe, the Mac and Linux programs have no ".exe".
+
+FFmpeg 7.1.1, Windows only (ffmpeg.exe, ffprobe.exe in the "ffmpeg" folder)
   License:  GNU General Public License version 3 (GPL v3)
             licenses/FFmpeg-GPL-3.0.txt, licenses/FFmpeg-LICENSE.md
   Binaries: "essentials" build by Gyan Doshi
@@ -31,7 +46,7 @@ OpenASR 0.3.0 (transcribes files)
             Copyright 2026 OpenASR contributors
             Its own notices: licenses/OpenASR-NOTICE.txt
   Source:   https://github.com/QuintinShaw/openasr (tag v0.3.0)
-  Build:    MSVC x64 with the "vulkan" feature. One line changed in
+  Build:    (Windows) MSVC x64 with the "vulkan" feature. One line changed in
             crates/openasr-core/build.rs, so that Vulkan is linked into the
             program instead of downloaded. The change and the build steps are
             in .github/workflows/openasr.yml of the EasyScribe source.
@@ -47,14 +62,14 @@ TinyASR (live words; compiled into EasyScribe.exe)
   Source:   https://github.com/dkaraush/tinyasr
             (commit c2e03f26442ab2e4b9e14c3919a85eede2f86d84)
 
-Vulkan Loader 1.4.313.2
+Vulkan Loader 1.4.313.2, Windows only
   File:     openasr/vulkan-1.dll
   License:  Apache License 2.0 - licenses/Vulkan-Loader-Apache-2.0.txt
   Source:   https://github.com/KhronosGroup/Vulkan-Loader
   Shipped unmodified from the LunarG Vulkan SDK so openasr.exe can start on
   PCs without a graphics driver and use the processor.
 
-Microsoft Visual C++ 2022 Redistributable (14.x)
+Microsoft Visual C++ 2022 Redistributable (14.x), Windows only
   Files:    openasr/vcruntime140.dll, vcruntime140_1.dll, msvcp140.dll,
             vcomp140.dll
   License:  Microsoft Visual Studio license terms

@@ -35,3 +35,14 @@ tempfile = "3"
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 unused_must_use = "deny"
+
+[package.metadata.rune.bundle]
+copyright = "EasyScribe contributors"
+
+# Rune opens these when it starts, so the linker does not list them.
+[package.metadata.rune.bundle.deb]
+depends = [
+    "libc6 (>= 2.35)", "libstdc++6", "libasound2", "libfontconfig1", "libfreetype6", "libvulkan1",
+    "libwayland-client0", "libx11-6", "libxcb1", "libxkbcommon0", "libxkbcommon-x11-0",
+]
+recommends = ["mesa-vulkan-drivers"]

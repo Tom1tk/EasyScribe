@@ -12,14 +12,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # The oldest Ubuntu here, so the program also starts on older systems.
-          - os: ubuntu-22.04
-            sherpa: linux-x64
-            sha256: d957ce3a682644d4e573ca3ff2a09c2f947b727fb55fc3f86169b60272c0ea04
-          - os: macos-15
-            sherpa: osx-universal2
-            sha256: 2cb705b3c243d7bacdbc5cd3ecfb6cfb5e345f5565c3542a0a37686203450490
+        # The systems the packages are built on.
+        os: [ubuntu-22.04, macos-15]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -28,19 +22,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang libclang-dev libasound2-dev libudev-dev \
-            libxkbcommon-dev libwayland-dev pkg-config
+            libxkbcommon-dev libwayland-dev pkg-config cmake
       - uses: dtolnay/rust-toolchain@1.100.1
       - uses: Swatinem/rust-cache@v2
-      - name: Get sherpa-onnx without text-to-speech
-        # The static libraries that the packages link: text-to-speech would
-        # bring GPL-3.0 code (espeak-ng, piper) into the program.
-        run: |
-          name=sherpa-onnx-v1.12.9-${{ matrix.sherpa }}-static-no-tts
-          curl -fsSLo sherpa.tar.bz2 "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.12.9/$name.tar.bz2"
-          echo "${{ matrix.sha256 }}  sherpa.tar.bz2" | shasum -a 256 -c -
-          tar -xjf sherpa.tar.bz2 -C "$RUNNER_TEMP"
-          echo "SHERPA_LIB_PATH=$RUNNER_TEMP/$name" >> "$GITHUB_ENV"
       - name: Tests
+        # sherpa-onnx is built from source and linked in, as in the packages.
         run: cargo test --workspace --no-default-features --features easyscribe/release-static
 
   check-windows:
