@@ -470,7 +470,6 @@ dependencies = [
  "libloading",
  "log",
  "regex",
- "rodio",
  "serde",
  "serde_json",
  "sha2",

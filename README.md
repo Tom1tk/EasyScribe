@@ -21,7 +21,8 @@
 - **Transcribe any recording.** Audio or video, one file or many at a time.
 - **Transcribe as you talk.** Record from your microphone and watch the words appear.
 - **Know who said what.** EasyScribe can find the different speakers, and you can give them names.
-- **Fast on most PCs.** It uses your graphics card (NVIDIA, AMD or Intel) when it can, and your processor when it cannot.
+- **Fast on most PCs.** It uses your graphics card when you have one, and your processor when you do not. You can choose in **Settings**.
+- **Made for English.** The speech model is small and accurate for English. Other languages are not supported.
 - **One file, no setup wizard.** Download one `.exe`, double-click it, and start. No admin rights needed.
 
 ---
@@ -30,54 +31,40 @@
 
 ### Transcribe files
 
-Drag your files onto the window, or select **Choose files**. Then tick the options you want and select **Transcribe**.
+Open the **Files** tab. Drop your recordings on the window, or select **Choose files**. Turn on the options you want, then select **Transcribe**.
 
-Each colour means one thing everywhere in the app: **teal** for files, **coral** for recording, **amber** for speakers, **blue** for timestamps and **green** for done.
+You see the progress of each file, and you can stop at any time. If one file fails, the others continue.
 
 <p align="center">
   <img src="docs/screenshots/transcribing.png" alt="EasyScribe transcribing the second of three files" width="640">
 </p>
 
-You see the status of each file and the current step. You can stop at any time. If one file fails, the others continue.
-
-<p align="center">
-  <img src="docs/screenshots/done.png" alt="EasyScribe after all files are done" width="640">
-</p>
-
-When it is done, open the transcript or the folder with one click. Each transcript is a plain `.txt` file next to its recording (or in a folder you choose).
+When it is done, select **Open transcript** or **Open folder**. Each transcript is a plain `.txt` file next to its recording, or in a folder you choose.
 
 ### Name the speakers
 
-In **Transcribe files**, tick **Name the speakers** to find who is talking. (After a recording, use **Find speakers**; see below.) When the speakers are found, a panel opens in the main window. Play a short sample of each voice and type a name. The names go into the transcript.
+Turn on **Name the speakers** before you start. When EasyScribe has found the voices, play a short sample of each one and type a name. The names go into the transcript. Leave a box empty to keep "Speaker 1".
 
 <p align="center">
-  <img src="docs/screenshots/name-speakers.png" alt="The panel to name each speaker" width="560">
+  <img src="docs/screenshots/name-speakers.png" alt="Three speakers, each with a Play sample button and a name box" width="640">
 </p>
 
 ### Record
 
-Select **Record** and choose your microphone. Then choose what you want:
+Open the **Record** tab, choose your microphone, then choose one of these:
 
-- **Best quality transcript after recording** (the default). EasyScribe records only. When you stop, it makes the transcript at once with the more accurate engine, with times. Then select **Find speakers** to name the speakers. EasyScribe first shows a rough estimate of how long it takes, and you can stop at any time. The names go into a copy, `<name> (speakers).txt`; the first transcript is kept.
-- **Show words as I speak**. The words appear as you speak. This is quicker but less accurate.
+- **Best quality** (the default). EasyScribe makes the transcript when you stop, with times.
+- **Live words**. You see the text as you speak. It is less accurate.
 
-Both choices save the recording in `Documents\EasyScribe`. To use a different folder, select **Change folder** under **Save recordings to**; EasyScribe remembers it. Select **Start recording**. The small bar next to the timer shows that the microphone hears you. **Pause** stops the timer and the audio for a break; **Resume** continues the same file. Paused time is not written to the recording or the live transcript.
+Select **Start recording**. The bar next to the timer shows that the microphone hears you. **Pause** and **Resume** continue the same file; paused time is not recorded.
 
-<p align="center">
-  <img src="docs/screenshots/recording.png" alt="The Record tab: microphone, what you want, and where recordings are saved" width="640">
-</p>
-
-When the transcript is ready, you can name the files and find the speakers:
+Recordings are saved in `Documents\EasyScribe`. To use a different folder, select **Change folder**.
 
 <p align="center">
-  <img src="docs/screenshots/transcript-ready.png" alt="A recording's transcript is ready, with the Name box and the Find speakers card" width="640">
+  <img src="docs/screenshots/recording-saved.png" alt="A saved recording with its live transcript and the Make transcript button" width="640">
 </p>
 
-After a live recording, you can still get the best result: select **Make best quality transcript**. This runs the saved recording through the more accurate engine, with times. Then you can select **Find speakers**. Your live transcript is kept, and the new one is saved as a separate `(best quality).txt` file.
-
-<p align="center">
-  <img src="docs/screenshots/recording-saved.png" alt="A saved live recording, with the Name box and the Make best quality transcript button" width="640">
-</p>
+After **Live words**, select **Make transcript** to get the best quality version too. After a best quality transcript, select **Find speakers** to name the voices. Each step makes a new file, so your earlier transcript is kept.
 
 If your computer stops during a recording, EasyScribe offers to recover the audio the next time it opens.
 
@@ -85,13 +72,15 @@ If your computer stops during a recording, EasyScribe offers to recover the audi
 
 After a result, the **Name** box shows the file's current name. Change it or add to it, then select **Rename** (or press Enter). You can also ignore it: nothing changes unless you select Rename. A recording and its transcripts are renamed together (`Team meeting.wav`, `Team meeting.txt`, `Team meeting (speakers).txt`). In **Transcribe files**, only the new transcript is renamed; your original file is not changed.
 
-### Your privacy
+### Choose what does the work
 
-Select **Privacy** at the bottom of the window to see what EasyScribe stores and where.
+**Settings → Speech** lists **Auto**, each graphics card in your computer, and the processor. **Auto** is right for most people: it uses a separate graphics card if there is one, otherwise the processor. If a graphics card fails, the processor takes over.
 
 <p align="center">
-  <img src="docs/screenshots/privacy.png" alt="The Privacy panel" width="440">
+  <img src="docs/screenshots/settings-speech.png" alt="Settings, Speech: Auto, two graphics cards and the processor" width="640">
 </p>
+
+**Settings → Privacy** shows what EasyScribe stores and where. **Settings → AI agents** lets AI apps on this computer use EasyScribe. It is off until you turn it on.
 
 ---
 
@@ -99,10 +88,12 @@ Select **Privacy** at the bottom of the window to see what EasyScribe stores and
 
 1. Download `EasyScribe-<version>.exe` from the [Releases](../../releases) page.
 2. Put it in any folder you like. A local folder or a USB stick are both fine.
-3. Double-click it. The first launch shows **Preparing EasyScribe** while it verifies and unpacks the speech models and ffmpeg once, into `%LOCALAPPDATA%\EasyScribe\runtime\<hash>`. Later launches reuse that cache and start in about a second.
+3. Double-click it. The first launch shows **Preparing EasyScribe** while it checks and unpacks its files once, into `%LOCALAPPDATA%\EasyScribe\runtime\<hash>`. Later launches reuse that cache and start in about a second.
 4. Drag recordings onto the window and select **Transcribe**.
 
-There is no install-location picker, no shortcut step and no admin rights. The executable is the whole application. Updates are full-size downloads: close EasyScribe, replace the `.exe`, and start it again. The new version extracts its own runtime once and removes the old cache after a successful launch.
+There is no install-location picker, no shortcut step and no admin rights. The executable is the whole application.
+
+**To update:** close EasyScribe, download the new version and start it. If you already have version 5, the small `EasyScribe-update-<version>.exe` is enough: it reuses the speech model on your computer. Coming from version 4, use the full download.
 
 > **Windows SmartScreen:** EasyScribe is not code-signed, so Windows may warn the first time. Select **More info → Run anyway**. You can also right-click the `.exe`, select **Properties → Unblock**, then **OK** before the first start.
 
@@ -139,10 +130,10 @@ After a pause, the next block starts here.
 | SmartScreen blocks the `.exe` | Select **More info → Run anyway**, or unblock the file first (**Properties → Unblock**). The app is not signed yet. |
 | The first launch takes a while | That launch verifies and unpacks the bundled models once. Later launches reuse the cache and start quickly. |
 | **Preparing EasyScribe** stops with an error | Download the `.exe` again. If it still fails, delete `%LOCALAPPDATA%\EasyScribe\runtime` and start once more. |
-| "Name the speakers" is grey | The speaker models are missing from the runtime cache. Download the `.exe` again. |
+| **Name the speakers** cannot be turned on | The speaker models are missing from the runtime cache. Download the `.exe` again. |
 | No microphones in the list | Check your microphone in the Windows sound settings. |
 | Antivirus flags the `.exe` | Unsigned single-file apps are sometimes flagged by mistake. Add an exclusion only for a file downloaded from this project's Releases page. |
-| Transcription is slow | File transcription uses the GPU through Vulkan when the driver supports it; the CPU is slower. Close other large apps, or use a shorter recording. **Log** shows the engine and thread count. |
+| Transcription is slow | Select **Log** to see which device did the work. In **Settings → Speech**, choose your graphics card or **Auto**. Updating the graphics driver can help. |
 | An unfinished recording is found at startup | Choose **Yes** to rebuild it as a `.wav`; the raw audio is kept if you choose **No**. |
 
 ---
@@ -152,19 +143,17 @@ After a pause, the next block starts here.
 
 The sections below are for developers and IT staff.
 
-## Inference engines
+## Speech engines
 
 | Task | Engine | Device |
 |---|---|---|
-| File transcription | [whisper.cpp](https://github.com/ggml-org/whisper.cpp) `whisper-cli`, large-v3-turbo q5_0, beam size 5 | Vulkan GPU when available, else CPU |
-| File transcription (in-process fallback) | `whisper-rs` with the same GGUF model, beam size 5 | CPU |
-| File transcription (fallback) | [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) Whisper large-v3-turbo int8, VAD + greedy | CPU |
-| Live transcription | sherpa-onnx, Silero VAD chunks | CPU |
-| Speaker diarization | sherpa-onnx: pyannote segmentation-3.0 + WeSpeaker ResNet34-LM | CPU |
+| File transcription | [OpenASR](https://github.com/QuintinShaw/openasr) with Cohere Transcribe 2.0 Nano (q8) | Vulkan graphics card, or processor |
+| Live words | [TinyASR](https://github.com/dkaraush/tinyasr), compiled into the app | Processor |
+| Speaker diarization | [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx): pyannote segmentation-3.0 + WeSpeaker ResNet34-LM | Processor |
 
-File transcription runs the bundled `whisper-cli` as a child process, exactly like v3.2.3. It probes Vulkan devices, prefers a dedicated GPU, remembers one that failed, and retries once on the CPU with `-ng`. A driver crash only kills the child, so the app and the CPU fallback survive. The linked `whisper-rs` engine remains as a fallback when the bundled CLI cannot start (development builds and damaged payloads), and is exercised by the selftest. When that much slower fallback is used, the UI changes to **Transcribing (slow fallback)** and explains that it can take many times longer. **Log** reports the engine and thread count.
+`openasr` runs as a child process, so a driver crash cannot take the app down. **Auto** uses a dedicated graphics card and otherwise the processor; it does not pick graphics built into the processor, which were slower in our tests. A failure or a hang on the card is retried on the processor. **Log** names the device that ran.
 
-Speaker diarization also runs in a child process of the same exe, so Stop is immediate and its memory is reclaimed when it exits.
+Speaker diarization also runs in a child process, so Stop is immediate and its memory is released when it exits.
 
 Audio is decoded with the bundled ffmpeg to 16 kHz mono. Recordings write raw PCM plus a JSON sidecar, so an interrupted recording can be rebuilt as a WAV on the next start.
 
@@ -173,7 +162,8 @@ Audio is decoded with the bundled ffmpeg to 16 kHz mono. Recordings write raw PC
 EasyScribe never sends data off the computer. How this is enforced:
 
 - **All models are local.** They are extracted from the executable into the runtime cache. There are no model downloads at runtime.
-- **No network code.** The Rust workspace has no HTTP, DNS or socket client. `crates/easyscribe-core/tests/offline.rs` fails if a network-capable crate becomes a runtime dependency.
+- **The app has no network code.** `crates/easyscribe-core/tests/offline.rs` fails if a network-capable crate becomes a runtime dependency.
+- **The speech program is started offline.** `openasr` is a separate open-source program that can download models. EasyScribe never uses that part: it always starts it with `--offline` and a model file from this computer.
 - **ffmpeg and ffprobe read local files only.** They run with `-protocol_whitelist file`, so a playlist or concat file cannot make them fetch a URL.
 - **Temporary audio is deleted.** Converted WAV files, speaker samples and decoder output are removed after each file, at startup and at exit.
 - **No accounts, telemetry or update checks.**
@@ -192,32 +182,33 @@ To remove everything, delete your transcripts and the `%LOCALAPPDATA%\EasyScribe
 
 ```
 EasyScribe-<version>.exe
-  ├── Windows executable (Rust, whisper.cpp + sherpa-onnx linked in)
-  ├── ZIP payload (models, ffmpeg, whisper.cpp GGUF, assets, licenses)
+  ├── Windows executable (Rust, sherpa-onnx linked in)
+  ├── ZIP payload (openasr, models, ffmpeg, assets, licenses)
   └── 128-byte footer (version, offsets, SHA-256 of the payload)
 ```
 
 The executable is a normal Windows program with an appended archive; Windows ignores the overlay. On first launch the app verifies the payload hash, extracts it into `%LOCALAPPDATA%\EasyScribe\runtime\v1-<hash>`, writes a `.complete` marker, and removes runtimes left by older payloads. Re-launches open the cache directly. Nothing is unpacked to `%TEMP%`.
 
-**Updates.** Each release is a full executable. The payload hash is the cache key, so a new version extracts once and later starts reuse the new cache. There is no separate update bundle or download-time model check.
+**Updates.** The payload hash is the cache key, so a new version extracts once. The small update executable lists every file but leaves out the large ones (speech models and ffmpeg). It takes those from an earlier runtime after checking size and SHA-256. If they are not there, it stops before it changes anything and asks for the full download.
 
-**Why extract at all?** whisper.cpp, ffmpeg and the models must exist as real files on disk. Extracting once keeps launches fast without an installer, registry entries or admin rights.
+**Why extract at all?** openasr, ffmpeg and the models must exist as real files on disk. Extracting once keeps launches fast without an installer, registry entries or admin rights.
 
 ## Project layout
 
 ```
 Cargo.toml                     Workspace: core, app, packer
-crates/easyscribe-core/        Domain logic: config, ffmpeg, VAD, sherpa,
-                               whisper.cpp, transcription, mic, recovery,
-                               rename, settings, outputs, single-exe payload
+crates/easyscribe-core/        Domain logic: ffmpeg, openasr, live words,
+                               speakers, mic, recovery, settings, outputs,
+                               agent tools, single-exe payload
 crates/easyscribe/             Rune UI: views, app state, workers, dialogs
 crates/easyscribe-pack/        Appends the payload and writes the footer
 scripts/build-windows.ps1      Local single-exe build
 .github/workflows/rune.yml     Linux tests and Windows check
+.github/workflows/openasr.yml  Builds the speech program
 .github/workflows/rune-release.yml
                                Windows pre-release build
 docs/                          Agent API and the release test checklist
-models/ whispercpp/            Development model folders (ignored by git)
+models/ openasr/ ffmpeg/       Development data folders (ignored by git)
 ```
 
 The Python app (up to v3.2.3) is in the git history under its release tags.
@@ -228,27 +219,27 @@ Requirements for a Windows build:
 
 - Windows 10/11 x64 and Rust stable with the MSVC toolchain.
 - CMake and the Visual Studio C++ toolchain. `sherpa-rs-sys` builds the vendored sherpa-onnx **1.12.9** from source with text-to-speech disabled, so the GPL-3.0 `espeak-ng`/`piper` components are not compiled in. 1.12.9 matches the C API that `sherpa-rs` 0.6.8 binds; 1.13.x changed that struct layout.
-- `models/`, `ffmpeg/` (or `tools/ffmpeg/`) and `whispercpp/` with `ggml-large-v3-turbo-q5_0.bin` plus the Vulkan `whisper-cli.exe` and its DLLs. The release workflow builds these from whisper.cpp v1.8.6; to use an existing build, copy `whisper.cpp\build\bin\Release\*` into `whispercpp\`.
+- `openasr/`: the `openasr-win64` artifact of `openasr.yml`, plus the Cohere model file.
+- `models/` and `ffmpeg/` (or `tools/ffmpeg/`). `rune-release.yml` lists each file with its source and hash.
 
 ```powershell
 pwsh -File scripts/build-windows.ps1
 # -> dist\EasyScribe.exe
 ```
 
-The script builds the app and packer together with the `release-static` feature (sherpa-onnx built from source with TTS disabled, static MSVC runtime, CPU-only in-process fallback) and bundles the Vulkan `whisper-cli.exe` as the primary file engine, then appends the payload. GitHub Actions runs the same build from **Actions → Rune Windows Release**, dispatched from the `rune-rewrite` branch; it publishes a pre-release tagged `v4.0.3` (or another tag matching the workspace version). The release stays a pre-release until it is explicitly promoted. A normal dispatch runs the fast release gate (bundled CLI, sherpa, VAD, diarization and silence) and reuses the cached build outputs; set `full_selftest=true` to add the slow in-process whisper.cpp fallback diagnostics before promotion or after a backend change.
+The script builds the app and the packer together with the `release-static` feature (sherpa-onnx from source without text-to-speech, static MSVC runtime), then appends the payload. GitHub Actions runs the same build from **Actions → Rune Windows Release**. It makes a draft pre-release, tests the packed executables, and stays a draft until someone publishes it.
 
 Local checks:
 
 ```bash
 cargo test --workspace
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets
+cargo clippy --workspace --all-targets --features easyscribe/snap
 ```
 
-The app version is the workspace version (`4.0.3`).
+The app version is the workspace version in `Cargo.toml`.
 
 Build numbering: every build handed to testing increments the last component
-(`4.0.9` → `4.0.10`). Do not bump the minor or major component without the
+(`5.0.9` → `5.0.10`). Do not bump the minor or major component without the
 owner's approval.
 
 ---
@@ -260,8 +251,9 @@ This project is released under the MIT License.
 The app includes third-party programs and models. Each one keeps its own license:
 
 - FFmpeg (GPL v3). The source and a written offer are in `licenses/THIRD-PARTY-NOTICES.txt`.
-- whisper.cpp, ONNX Runtime, the Whisper weights, Silero VAD and pyannote segmentation (MIT).
-- sherpa-onnx (Apache 2.0).
+- OpenASR, Cohere Transcribe 2.0 Nano, TinyASR, sherpa-onnx and the Vulkan loader (Apache 2.0).
+- ggml, ONNX Runtime, Silero VAD and pyannote segmentation (MIT).
+- The Atkinson Hyperlegible fonts (SIL Open Font License 1.1).
 - Rune and the Rust runtime dependencies (MIT / Apache 2.0).
 - The WeSpeaker ResNet34-LM speaker model (CC BY 4.0, trained on VoxCeleb).
 

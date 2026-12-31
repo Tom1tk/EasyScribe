@@ -12,19 +12,21 @@ and timings. Use invented/public-domain audio only.
 
 ## 1. Unpack
 
-- [ ] Start with about 4 GB free (the 1.92 GB exe plus ~1.7 GB of extracted
+- [ ] Start with about 3 GB free (the 0.9 GB exe plus 0.9 GB of unpacked
       files). The first launch shows the preparing screen, then the main
       window; the runtime appears under
       `%LOCALAPPDATA%\EasyScribe\runtime\v1-<hash>`.
 - [ ] Close and start again: the cached launch skips preparation and does not
       rewrite the `.complete` marker.
-- [ ] Repeat from the snapshot with about 2 GB free: expect a clear
+- [ ] Repeat from the snapshot with about 0.5 GB free: expect a clear
       "Not enough free disk space" message and no half-unpacked runtime that
       breaks the next start.
-- [ ] Start a newer exe while the old runtime still exists: extraction needs up
-      to about 5.4 GB free at peak (exe, old runtime and staging copy), and the
-      old runtime is removed after the new one launches. Test with about 4 GB
-      free to see the clear message instead of a partial unpack.
+- [ ] Start a newer full exe while the old runtime still exists: the old runtime
+      is removed after the new one has started.
+- [ ] Start the update exe over the matching version 5: it starts without
+      unpacking the speech model again.
+- [ ] Start the update exe on a PC that has only version 4: a clear message asks
+      for the full download, and version 4 still opens.
 
 ## 2. Microphone
 
@@ -40,7 +42,7 @@ and timings. Use invented/public-domain audio only.
 - [ ] After Stop, "Recording saved" appears and the WAV plays from the chosen
       folder (or the default `Documents\EasyScribe`).
 - [ ] Record 2 min with a USB headset; select it in the microphone menu.
-- [ ] The microphone menu opens over Step 2 without moving it; clicking
+- [ ] The microphone menu opens over the page without moving it; clicking
       elsewhere or pressing Escape closes it.
 - [ ] Log during a recording: the log replaces the middle of the window, and
       the Pause and Stop buttons stay. Test this at 100% and 150% scaling and in
@@ -76,14 +78,16 @@ and timings. Use invented/public-domain audio only.
 
 ## 6. GPU matrix
 
-- [ ] Dedicated GPU: the log says `Engine: Vulkan` and names the dedicated GPU.
-- [ ] Integrated GPU only: Vulkan is used, or CPU with a clear reason.
-- [ ] No Vulkan driver: the app starts and transcription retries on the CPU.
-- [ ] Force a GPU failure (for example disable/roll back the driver after a
-      successful run): the next run logs the remembered GPU, uses the CPU, and
-      still transcribes.
-- [ ] `EASYSCRIBE_WHISPER_CPU=1`: the log says CPU was forced and transcription
-      matches the GPU text.
+Select **Log** after each run to see the device that did the work.
+
+- [ ] Dedicated graphics card, **Auto**: the log says `Cohere Transcribe 2.0 Nano on
+      the graphics card`, and Task Manager shows the dedicated card working.
+- [ ] Integrated graphics only, **Auto**: the log says `on the processor`.
+- [ ] No Vulkan driver: the app starts and transcribes on the processor.
+- [ ] **Settings → Speech** lists every graphics card once. Choose each one, then
+      **Processor**: the log names the chosen device each time.
+- [ ] Force a failure (for example disable the card during a run): the log says
+      `The graphics card failed` and the transcript is still complete.
 
 ## 7. Speed comparison
 
@@ -100,4 +104,4 @@ the CPU, against the previous release. Pass: neither is more than 10% slower.
 
 - [ ] Run with the network unplugged; everything works.
 - [ ] A firewall log shows zero outbound connections from EasyScribe,
-      `whisper-cli.exe`, `ffmpeg.exe` and the diarization worker.
+      `openasr.exe`, `ffmpeg.exe` and the diarization worker.

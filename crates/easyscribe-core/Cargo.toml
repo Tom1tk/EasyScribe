@@ -25,7 +25,6 @@ sha2 = { workspace = true }
 crc32fast = "1"
 zip = { workspace = true }
 cpal = { workspace = true }
-rodio = { workspace = true }
 sherpa-rs = { workspace = true, features = ["sys"] }
 tinyasr = { workspace = true }
 
