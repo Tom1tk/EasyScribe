@@ -457,6 +457,9 @@ fn run(
         // Pieces are decoded in order, one text file each.
         while done < pieces.len() && out.join(format!("{done:06}.wav.txt")).is_file() {
             done += 1;
+            if done == 1 {
+                reporter.log("[Transcribe] First part done");
+            }
             moved = Instant::now();
             reporter.progress(pieces[done - 1].audio.1 as f64 / last as f64);
         }

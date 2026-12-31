@@ -327,13 +327,13 @@ fn find_failed(s: &mut AppState) {
 
 fn sample_log(s: &mut AppState) {
     s.log = [
-        "[File 1/3] Team meeting 2026-09-14.m4a",
-        "[ffmpeg] Extracting audio to 16 kHz mono WAV",
-        "[Transcribe] Cohere Transcribe 2.0 Nano on the graphics card",
-        "[Output] Writing transcript to: /home/user/demo/Team meeting 2026-09-14.txt",
-        "[Done] Saved: /home/user/demo/Team meeting 2026-09-14.txt  (28 KB)",
-        "[File 2/3] Interview with Sam.mp3",
-        "[ffmpeg] Extracting audio to 16 kHz mono WAV",
+        "14:02:10  [File 1/3] Team meeting 2026-09-14.m4a",
+        "14:02:10  [ffmpeg] Extracting audio to 16 kHz mono WAV",
+        "14:02:12  [Transcribe] Cohere Transcribe 2.0 Nano on the graphics card",
+        "14:03:41  [Output] Writing transcript to: /home/user/demo/Team meeting 2026-09-14.txt",
+        "14:03:41  [Done] Saved: /home/user/demo/Team meeting 2026-09-14.txt  (28 KB)",
+        "14:03:41  [File 2/3] Interview with Sam.mp3",
+        "14:03:42  [ffmpeg] Extracting audio to 16 kHz mono WAV",
     ]
     .map(String::from)
     .to_vec();

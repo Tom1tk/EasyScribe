@@ -445,6 +445,7 @@ checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
 name = "easyscribe"
 version = "5.0.0"
 dependencies = [
+ "chrono",
  "dirs 6.0.0",
  "easyscribe-core",
  "hound",

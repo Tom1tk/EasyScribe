@@ -1,4 +1,5 @@
 use super::*;
+use easyscribe_core::Reporter as _;
 
 fn test_state() -> AppState {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -351,4 +352,24 @@ fn the_speech_device_is_saved_and_the_cards_arrive() {
     state.speech_device = SpeechDevice::Auto;
     state.open_settings();
     assert_eq!(state.speech_device, gone);
+}
+
+#[test]
+fn log_lines_start_with_the_time() {
+    let (tx, rx) = mpsc::channel();
+    let reporter = UiReporter { tx, waker: None };
+    for line in ["[Done] Saved", "", "───"] {
+        reporter.log(line);
+    }
+    let lines: Vec<String> = rx
+        .try_iter()
+        .filter_map(|event| match event {
+            Event::Log(line) => Some(line),
+            _ => None,
+        })
+        .collect();
+    let (time, words) = lines[0].split_once("  ").unwrap();
+    assert!(chrono::NaiveTime::parse_from_str(time, "%H:%M:%S").is_ok());
+    assert_eq!(words, "[Done] Saved");
+    assert_eq!(lines[1..], ["", "───"]);
 }

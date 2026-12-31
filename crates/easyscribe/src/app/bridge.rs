@@ -34,7 +34,13 @@ impl Reporter for UiReporter {
     }
 
     fn log(&self, line: &str) {
-        let _ = self.tx.send(Event::Log(line.to_owned()));
+        // The time it happened, not the time the window drew it.
+        let line = if line.is_empty() || line.starts_with('─') {
+            line.to_owned()
+        } else {
+            format!("{}  {line}", chrono::Local::now().format("%H:%M:%S"))
+        };
+        let _ = self.tx.send(Event::Log(line));
         self.wake();
     }
 }
