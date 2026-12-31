@@ -157,8 +157,11 @@ fn main() {
         init,
         view,
         scenes: SCENES,
-        fonts: &[],
-        families: ("Segoe UI", "Consolas"),
+        fonts: &[
+            include_bytes!("../../../assets/fonts/AtkinsonHyperlegibleNext.ttf"),
+            include_bytes!("../../../assets/fonts/AtkinsonHyperlegibleMono.ttf"),
+        ],
+        families: ("Atkinson Hyperlegible Next", "Atkinson Hyperlegible Mono"),
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),

@@ -66,6 +66,14 @@ Rune UI framework (compiled into EasyScribe.exe)
   License:  MIT - licenses/rune-MIT.txt
   Source:   https://github.com/anomalyco/rune
 
+Atkinson Hyperlegible Next and Atkinson Hyperlegible Mono fonts
+(compiled into EasyScribe.exe)
+  License:  SIL Open Font License 1.1
+            licenses/Atkinson-Hyperlegible-Next-OFL.txt,
+            licenses/Atkinson-Hyperlegible-Mono-OFL.txt
+  Source:   https://github.com/googlefonts/atkinson-hyperlegible-next
+            https://github.com/googlefonts/atkinson-hyperlegible-next-mono
+
 Rust dependencies (compiled into EasyScribe.exe)
   The app is built from the crates listed in Cargo.lock. Their licenses are
   predominantly MIT and Apache-2.0; each crate's license text is available
