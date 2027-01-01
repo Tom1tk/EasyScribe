@@ -58,6 +58,40 @@ impl Drop for WorkDir {
     }
 }
 
+impl WorkDir {
+    fn new(paths: &Paths) -> Result<Self> {
+        let work = Self(
+            paths
+                .temp_dir
+                .join(format!("{WORK_PREFIX}{}", uuid::Uuid::new_v4().simple())),
+        );
+        for name in ["in", "out", "home"] {
+            std::fs::create_dir_all(work.0.join(name))?;
+        }
+        Ok(work)
+    }
+}
+
+/// Start the speech program once in the background. Its first start on a Mac
+/// compiles the graphics code, 22 to 26 s when measured. macOS keeps the
+/// result, and the next start takes 0.1 s.
+pub fn warm_up(paths: Paths) {
+    std::thread::spawn(move || {
+        let started = Instant::now();
+        let result = WorkDir::new(&paths).and_then(|work| {
+            command(&paths, &work.0)
+                .arg("doctor")
+                .status()
+                .map_err(could_not_start)
+        });
+        let seconds = started.elapsed().as_secs_f64();
+        match result {
+            Ok(status) => log::info!("Speech program warmed up in {seconds:.1}s ({status})"),
+            Err(error) => log::warn!("Speech program warm-up failed: {error}"),
+        }
+    });
+}
+
 pub fn transcribe_file(
     paths: &Paths,
     audio_path: &Path,
@@ -92,14 +126,7 @@ pub fn transcribe_file(
             needed.div_ceil(1024 * 1024)
         )));
     }
-    let work = WorkDir(
-        paths
-            .temp_dir
-            .join(format!("{WORK_PREFIX}{}", uuid::Uuid::new_v4().simple())),
-    );
-    for name in ["in", "out", "home"] {
-        std::fs::create_dir_all(work.0.join(name))?;
-    }
+    let work = WorkDir::new(paths)?;
     write_pieces(audio_path, &pieces, &work.0.join("in"), cancel)?;
     let device = choose_device(paths, &work.0, cancel, reporter)?;
     reporter.log(&format!("[Transcribe] {ENGINE_LABEL} on {device}"));
@@ -355,11 +382,14 @@ fn choose_device(
         }
         SpeechDevice::Auto => {}
     }
-    Ok(if has_graphics_card(paths, work, cancel)? {
-        Device::AnyCard
-    } else {
-        Device::Processor
-    })
+    // Every Mac this runs on has a fast one, and asking means a second slow start.
+    Ok(
+        if cfg!(target_os = "macos") || has_graphics_card(paths, work, cancel)? {
+            Device::AnyCard
+        } else {
+            Device::Processor
+        },
+    )
 }
 
 /// Graphics built into the processor is slower than the processor itself, so
@@ -430,9 +460,10 @@ fn run(
     }
     let backend = match device {
         Device::Processor => "cpu",
-        Device::AnyCard => "auto",
-        // Fails without the card, where "auto" would use the processor unsaid.
+        // These fail without the card, where "auto" would use the processor unsaid.
         Device::Card(_) => "vulkan",
+        Device::AnyCard if cfg!(target_os = "macos") => "metal",
+        Device::AnyCard => "auto",
     };
     let child = command
         .args(["transcribe", "--offline", "-l", "en", "-f", "text"])

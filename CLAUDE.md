@@ -43,6 +43,10 @@ picks an integrated chip, which was slower than the processor when measured. A f
 a hang on the card retries on the processor. A chosen card that is gone falls back to
 Auto with a line in the log.
 
+On a Mac, Auto always takes the graphics card (`metal`), without asking `doctor` first. The
+first start there compiles the graphics code (22 to 26 s measured) and macOS keeps the
+result, so the app runs `doctor` once in the background after the window opens.
+
 ### 5. No `ggml-*.dll` beside `openasr.exe`
 It is built with Vulkan linked in. A loose ggml DLL in the same folder is loaded instead
 and crashes it.

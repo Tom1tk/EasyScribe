@@ -194,6 +194,9 @@ fn main() {
                 CLEANUP.call_once(|| {
                     payload::spawn_cleanup(cleanup_data.clone(), cleanup_base.clone());
                     app::spawn_agent_copy(&cleanup_paths);
+                    if cfg!(target_os = "macos") {
+                        easyscribe_core::openasr::warm_up(cleanup_paths.clone());
+                    }
                 });
             }
         })
