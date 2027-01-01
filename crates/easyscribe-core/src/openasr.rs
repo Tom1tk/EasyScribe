@@ -479,6 +479,10 @@ fn has_graphics_card(paths: &Paths, work: &Path, cancel: &CancelToken) -> Result
     }
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "map_err passes the error itself"
+)]
 fn could_not_start(error: std::io::Error) -> Error {
     Error::Transcription(format!("The speech model could not start: {error}"))
 }
@@ -643,7 +647,7 @@ mod tests {
         let fixed = |texts: &[&str]| -> Vec<String> {
             let segments = texts.iter().map(|t| Segment::new(0.0, 1.0, *t)).collect();
             let fixed = add_opening_quotes(segments);
-            fixed.into_iter().map(|s| s.text.to_string()).collect()
+            fixed.into_iter().map(|s| s.text).collect()
         };
         assert_eq!(
             fixed(&[

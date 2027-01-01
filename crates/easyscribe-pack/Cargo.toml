@@ -6,3 +6,6 @@ license.workspace = true
 
 [dependencies]
 easyscribe-core = { path = "../easyscribe-core", default-features = false }
+
+[lints]
+workspace = true

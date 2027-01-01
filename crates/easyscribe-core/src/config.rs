@@ -32,7 +32,7 @@ pub fn num_threads() -> usize {
     if let Some(threads) = inherited {
         return threads.min(64);
     }
-    let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let logical = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
     (logical / 2).clamp(4, 8)
 }
 

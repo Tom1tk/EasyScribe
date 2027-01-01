@@ -68,8 +68,7 @@ fn run() -> Result<(), String> {
     if build_id.is_empty() {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+            .map_or(0, |d| d.as_secs());
         build_id = format!("{version}-{stamp}");
     }
 

@@ -289,7 +289,7 @@ fn tab_buttons(s: &AppState) -> El {
                     .key("copy-agent-setup"),
             )
         }
-        SettingsTab::Privacy => Some(plain("Open logs folder", |s| s.open_logs_folder())),
+        SettingsTab::Privacy => Some(plain("Open logs folder", AppState::open_logs_folder)),
     };
     row()
         .w_full()

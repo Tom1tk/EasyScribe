@@ -16,6 +16,10 @@ use crate::error::{Error, Result};
 /// compress, and storing them makes the first launch faster.
 const STORE_ABOVE: u64 = 8 * 1024 * 1024;
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "map_err passes the error itself"
+)]
 fn zip_error(error: zip::result::ZipError) -> Error {
     Error::Payload(error.to_string())
 }

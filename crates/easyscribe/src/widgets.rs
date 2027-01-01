@@ -49,7 +49,9 @@ pub fn button_with(
     let (fill, hover, ink, border) = match kind {
         ButtonKind::Primary => (C.teal, C.teal_hover, Color::WHITE, None),
         ButtonKind::PrimaryRecord => (C.coral, C.coral_hover, Color::WHITE, None),
-        _ => (C.surface, C.surface_alt, C.ink, Some(C.border_strong)),
+        ButtonKind::Plain | ButtonKind::Big => {
+            (C.surface, C.surface_alt, C.ink, Some(C.border_strong))
+        }
     };
     let ink = if enabled { ink } else { C.faint };
     let mut b = row()
@@ -96,7 +98,7 @@ pub fn button_with(
     let font = match kind {
         ButtonKind::Plain => type_::BODY,
         ButtonKind::Big => type_::BIG,
-        _ => type_::BIG_STRONG,
+        ButtonKind::Primary | ButtonKind::PrimaryRecord => type_::BIG_STRONG,
     };
     b.child(text(label).font(font).color(ink).max_lines(1))
 }

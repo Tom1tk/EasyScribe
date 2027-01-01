@@ -48,7 +48,7 @@ pub fn recording_set(audio: &Path) -> Vec<PathBuf> {
     };
     let prefix = format!("{stem} (");
     let mut set: Vec<PathBuf> = entries
-        .filter_map(|e| e.ok())
+        .flatten()
         .map(|e| e.path())
         .filter(|p| {
             let right_kind = p

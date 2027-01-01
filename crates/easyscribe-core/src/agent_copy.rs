@@ -212,7 +212,7 @@ mod tests {
         assert_eq!(copied, original[..s.code_len as usize]);
         assert_eq!(current(&s.data, &s.runtime), Some(copy.clone()));
         assert_eq!(data_root_of(&copy), Some(s.data.clone()));
-        assert_eq!(linked_runtime(&copy).unwrap(), Some(s.runtime.clone()));
+        assert_eq!(linked_runtime(&copy).unwrap(), Some(s.runtime));
     }
 
     #[test]

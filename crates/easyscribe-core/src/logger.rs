@@ -111,7 +111,7 @@ fn rotate(logs_dir: &Path) {
         return;
     };
     let mut logs: Vec<(std::time::SystemTime, std::path::PathBuf)> = entries
-        .filter_map(|e| e.ok())
+        .flatten()
         .filter(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
             name.starts_with(&prefix) && name.ends_with(".log")

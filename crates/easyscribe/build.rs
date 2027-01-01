@@ -2,7 +2,7 @@
 //! a per-monitor DPI-aware manifest. The app ships as one file, so the icon
 //! must live in the binary rather than beside it.
 
-fn main() {
+fn main() -> std::io::Result<()> {
     println!("cargo:rerun-if-changed=../../assets/EasyScribe.ico");
     println!("cargo:rerun-if-changed=build.rs");
     #[cfg(windows)]
@@ -33,8 +33,7 @@ fn main() {
   </application>
 </assembly>"#,
             );
-        if let Err(error) = res.compile() {
-            panic!("could not compile Windows resources: {error}");
-        }
+        res.compile()?;
     }
+    Ok(())
 }

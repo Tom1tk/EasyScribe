@@ -367,8 +367,7 @@ pub fn data_root() -> PathBuf {
 /// The per-user runtime cache root.
 pub fn runtime_root(data_dir: &Path) -> PathBuf {
     std::env::var_os("EASYSCRIBE_RUNTIME_DIR")
-        .map(crate::config::resolve_env_path)
-        .unwrap_or_else(|| data_dir.join("runtime"))
+        .map_or_else(|| data_dir.join("runtime"), crate::config::resolve_env_path)
 }
 
 /// Take a per-user lock so two EasyScribe windows cannot share (and clean) the
@@ -711,7 +710,9 @@ fn sanitize_relative(path: &Path) -> Result<PathBuf> {
         match component {
             Component::Normal(part) => out.push(part),
             Component::CurDir => {}
-            _ => return Err(unsafe_path()),
+            Component::Prefix(_) | Component::RootDir | Component::ParentDir => {
+                return Err(unsafe_path());
+            }
         }
     }
     if out.as_os_str().is_empty() {

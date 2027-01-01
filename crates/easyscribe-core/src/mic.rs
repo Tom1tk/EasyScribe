@@ -367,24 +367,21 @@ fn find_device(name: Option<&str>) -> Result<cpal::Device> {
         .ok_or_else(|| Error::Transcription(format!("Microphone not found: {name}")))
 }
 
-/// The order of preference, or `None` for a format [`open_stream`] cannot read.
-fn format_rank(format: SampleFormat) -> Option<u8> {
-    match format {
-        SampleFormat::F32 => Some(0),
-        SampleFormat::I16 => Some(1),
-        SampleFormat::I24 => Some(2),
-        SampleFormat::I32 => Some(3),
-        SampleFormat::F64 => Some(4),
-        SampleFormat::I8
-        | SampleFormat::U8
-        | SampleFormat::U16
-        | SampleFormat::U24
-        | SampleFormat::U32
-        | SampleFormat::I64
-        | SampleFormat::U64 => Some(5),
-        _ => None,
-    }
-}
+/// The formats [`open_stream`] can read, best first.
+const FORMATS: [SampleFormat; 12] = [
+    SampleFormat::F32,
+    SampleFormat::I16,
+    SampleFormat::I24,
+    SampleFormat::I32,
+    SampleFormat::F64,
+    SampleFormat::I8,
+    SampleFormat::U8,
+    SampleFormat::U16,
+    SampleFormat::U24,
+    SampleFormat::U32,
+    SampleFormat::I64,
+    SampleFormat::U64,
+];
 
 fn choose_config(device: &cpal::Device) -> Result<cpal::SupportedStreamConfig> {
     device
@@ -393,7 +390,9 @@ fn choose_config(device: &cpal::Device) -> Result<cpal::SupportedStreamConfig> {
         .flatten()
         .filter(|range| range.channels() > 0)
         .filter_map(|range| {
-            let rank = format_rank(range.sample_format())?;
+            let rank = FORMATS
+                .iter()
+                .position(|format| *format == range.sample_format())?;
             // Prefer the native 16 kHz stream. Otherwise use 48 kHz rather
             // than whichever range happened to be enumerated first.
             let rates = range.min_sample_rate()..=range.max_sample_rate();
@@ -466,6 +465,10 @@ impl Capture {
     }
 }
 
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "cpal adds formats in minor releases"
+)]
 fn open_stream(
     device: &cpal::Device,
     supported: &cpal::SupportedStreamConfig,

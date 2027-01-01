@@ -54,7 +54,7 @@ pub fn scan_for_orphans(output_dir: &Path) -> Vec<Orphan> {
         return Vec::new();
     };
     let mut pcm_paths: Vec<PathBuf> = entries
-        .filter_map(|e| e.ok())
+        .flatten()
         .map(|e| e.path())
         .filter(|p| {
             p.is_file()

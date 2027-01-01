@@ -208,7 +208,7 @@ fn finished_actions(s: &AppState, outcome: Outcome) -> (El, Vec<El>) {
             "Open transcript",
             Primary,
             true,
-            |s| s.open_transcript(),
+            AppState::open_transcript,
         ));
     } else if !done && s.can_retry() {
         let label = if outcome == Outcome::Partial {
@@ -336,7 +336,7 @@ fn speaker(index: usize, speaker: &NamingRow) -> El {
         None => ("No sample", None),
     };
     let sample = button_with(icon, label, ButtonKind::Plain, clip.is_some(), move |s| {
-        s.play_clip(clip.as_ref())
+        s.play_clip(clip.as_ref());
     })
     .w(136.0)
     .label(format!("{label}, {}", speaker.default_name));
