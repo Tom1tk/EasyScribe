@@ -10,7 +10,7 @@ use std::thread::{self, Scope};
 use serde_json::{Map, Value, json};
 
 use super::tools;
-use super::{Context, Prepared, lock};
+use super::{Context, Prepared, add, lock};
 
 /// Protocol versions with the `initialize` handshake, newest first.
 const SUPPORTED_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -125,8 +125,9 @@ impl Server {
             .find(|version| *version == asked)
             .unwrap_or(SUPPORTED_VERSIONS[0]);
         *lock(&self.version) = version;
-        let client = params["clientInfo"]["name"]
-            .as_str()
+        let client = params
+            .pointer("/clientInfo/name")
+            .and_then(Value::as_str)
             .unwrap_or("an unnamed app");
         log::info!("Agent handshake from {client} (protocol {version})");
         self.result(
@@ -162,8 +163,10 @@ impl Server {
         let Some(args) = args else {
             return self.error(id, INVALID_PARAMS, "'arguments' must be an object");
         };
-        let token = Some(params["_meta"]["progressToken"].clone())
-            .filter(|token| token.is_string() || token.is_number());
+        let token = params
+            .pointer("/_meta/progressToken")
+            .filter(|token| token.is_string() || token.is_number())
+            .cloned();
         let reply_id = id.clone();
         let spawned = thread::Builder::new()
             .name("AgentCall".into())
@@ -197,7 +200,7 @@ impl Server {
                     "isError": false,
                 });
                 if *lock(&self.version) >= STRUCTURED_SINCE {
-                    result["structuredContent"] = value;
+                    add(&mut result, "structuredContent", value);
                 }
                 self.result(id, result);
             }

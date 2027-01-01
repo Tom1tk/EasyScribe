@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::lock;
+use super::{add, lock};
 use crate::model::Status;
 use crate::report::{CancelToken, Reporter};
 use crate::{Error, Result};
@@ -386,15 +386,16 @@ impl Drop for JobQueue {
 
 fn full_view(job: &Job, log_from: usize) -> Value {
     let mut view = job.summary();
-    view["log"] = json!(job.log.get(log_from..).unwrap_or_default());
-    view["next_log_from"] = json!(job.log.len());
+    let log = job.log.get(log_from..).unwrap_or_default();
+    add(&mut view, "log", json!(log));
+    add(&mut view, "next_log_from", json!(job.log.len()));
     if job.log_dropped > 0 {
-        view["log_lines_not_kept"] = json!(job.log_dropped);
+        add(&mut view, "log_lines_not_kept", json!(job.log_dropped));
     }
     if matches!(job.state, JobState::Done { .. }) {
         let transcript = read_transcript(&job.spec.output)
             .unwrap_or_else(|error| format!("(Could not read the transcript: {error})"));
-        view["transcript"] = json!(transcript);
+        add(&mut view, "transcript", json!(transcript));
     }
     view
 }

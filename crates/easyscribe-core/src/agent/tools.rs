@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::{Map, Value, json};
 
 use super::jobs::{JobSpec, free_output_path};
-use super::{Context, Runtime};
+use super::{Context, Runtime, add};
 use crate::outputs;
 
 pub(crate) const STILL_PREPARING: &str = "EasyScribe is still getting ready (a first start unpacks its program files, which can take a minute). Try again shortly.";
@@ -244,7 +244,7 @@ fn get_status(context: &Context) -> Value {
         "jobs": {"running": running, "queued": queued},
     });
     if !access {
-        status["message"] = json!(ACCESS_OFF);
+        add(&mut status, "message", json!(ACCESS_OFF));
     }
     status
 }
@@ -290,7 +290,8 @@ fn transcribe_file(runtime: &Runtime, args: &Args) -> ToolResult {
         timestamps,
         find_speakers,
     });
-    job["next_step"] = json!("Call get_job with this job_id and wait_seconds to follow it.");
+    let next_step = "Call get_job with this job_id and wait_seconds to follow it.";
+    add(&mut job, "next_step", json!(next_step));
     Ok(job)
 }
 
@@ -348,7 +349,8 @@ fn update_settings(runtime: &Runtime, args: &Args) -> ToolResult {
         .map_err(|error| format!("Could not save the setting: {error}"))?;
     log::info!("Agent changed the recordings folder");
     let mut view = settings_view(runtime);
-    view["note"] = json!("An open EasyScribe window uses the new folder after it is restarted.");
+    let note = "An open EasyScribe window uses the new folder after it is restarted.";
+    add(&mut view, "note", json!(note));
     Ok(view)
 }
 

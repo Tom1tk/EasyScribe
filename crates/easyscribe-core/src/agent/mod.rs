@@ -12,6 +12,8 @@ mod workspace;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use serde_json::Value;
+
 pub use jobs::{JobSpec, Pipeline};
 pub use protocol::serve;
 pub use workspace::Workspace;
@@ -144,6 +146,13 @@ impl Context {
         if let Ok(runtime) = state {
             runtime.queue.shutdown();
         }
+    }
+}
+
+/// Add a key to a JSON object. (`object["key"] = …` panics on anything else.)
+fn add(object: &mut Value, key: &str, value: Value) {
+    if let Some(fields) = object.as_object_mut() {
+        fields.insert(key.into(), value);
     }
 }
 
