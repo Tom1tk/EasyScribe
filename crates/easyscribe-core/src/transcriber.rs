@@ -8,6 +8,7 @@ use crate::audio::wav_duration;
 use crate::diarizer::{DiarizationEngine, SpeakerNaming, SpeakerPreview, diarize_in_child};
 use crate::ffmpeg::fmt_duration;
 use crate::model::{Segment, Status};
+use crate::outputs::file_name;
 use crate::report::CancelToken;
 use crate::transcript::{
     assign_speakers, build_diarized_transcript, build_plain_transcript, extract_speaker_clip,
@@ -261,11 +262,4 @@ pub fn transcript_speech_seconds(segments: &[Segment]) -> f64 {
 
 fn on_off(value: bool) -> &'static str {
     if value { "on" } else { "off" }
-}
-
-fn file_name(path: &Path) -> String {
-    path.file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("?")
-        .to_owned()
 }
