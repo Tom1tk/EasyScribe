@@ -32,6 +32,15 @@ use rune::{AppSpec, Tx};
 
 use app::{AppState, Init};
 
+/// Arguments that make `rune` render without opening a window (`snap` builds only).
+const SCREENSHOT_FLAGS: [&str; 5] = [
+    "--snap",
+    "--scene",
+    "--list-scenes",
+    "--script",
+    "--desktop",
+];
+
 /// Set before the window opens; the window's `setup` is a plain function pointer.
 static FIRST_RUN: AtomicBool = AtomicBool::new(false);
 /// Process start time, shared with the UI thread so a first launch can log the
@@ -86,19 +95,9 @@ impl Launch {
         } else if has("--check-start") {
             Self::CheckStart
         } else {
-            let screenshot_tool = cfg!(feature = "snap")
-                && [
-                    "--snap",
-                    "--scene",
-                    "--list-scenes",
-                    "--script",
-                    "--desktop",
-                ]
-                .into_iter()
-                .any(has);
-            Self::Window {
-                headless: screenshot_tool || std::env::var_os("EASYSCRIBE_HEADLESS").is_some(),
-            }
+            let screenshot_tool = cfg!(feature = "snap") && SCREENSHOT_FLAGS.into_iter().any(has);
+            let headless = screenshot_tool || std::env::var_os("EASYSCRIBE_HEADLESS").is_some();
+            Self::Window { headless }
         })
     }
 }
