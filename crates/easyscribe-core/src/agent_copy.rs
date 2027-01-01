@@ -8,7 +8,7 @@
 //! the running version unpacked. A launch with agent access on refreshes both.
 
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -49,10 +49,7 @@ pub(crate) fn data_root_of(exe: &Path) -> Option<PathBuf> {
 /// The runtime an agent copy at `exe` runs with, or `None` when `exe` is not
 /// an agent copy. An error means the runtime it names has been removed.
 pub(crate) fn linked_runtime(exe: &Path) -> Result<Option<PathBuf>> {
-    if data_root_of(exe).is_none() {
-        return Ok(None);
-    }
-    let Some(dir) = exe.parent() else {
+    let (Some(_), Some(dir)) = (data_root_of(exe), exe.parent()) else {
         return Ok(None);
     };
     let missing = || {
@@ -80,8 +77,7 @@ pub fn current(data_dir: &Path, runtime_dir: &Path) -> Option<PathBuf> {
 /// Make the agent copy match the running exe and `runtime_dir`. Returns its
 /// path, or `None` for a development build (no payload, nothing to copy).
 pub fn refresh(data_dir: &Path, runtime_dir: &Path) -> Result<Option<PathBuf>> {
-    let source = std::env::current_exe().map_err(Error::Io)?;
-    refresh_from(&source, data_dir, runtime_dir)
+    refresh_from(&std::env::current_exe()?, data_dir, runtime_dir)
 }
 
 fn refresh_from(source: &Path, data_dir: &Path, runtime_dir: &Path) -> Result<Option<PathBuf>> {
@@ -139,7 +135,6 @@ fn copy_prefix(source: &Path, staged: &Path, len: u64) -> Result<()> {
             "could not copy EasyScribe for AI apps: read {copied} of {len} bytes"
         )));
     }
-    writer.flush()?;
     writer.sync_all()?;
     Ok(())
 }
