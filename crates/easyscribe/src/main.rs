@@ -20,152 +20,189 @@ mod views;
 mod widgets;
 mod workers;
 
-use std::sync::OnceLock;
+use std::ffi::OsString;
+use std::path::Path;
+use std::process::exit;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use easyscribe_core::{Paths, payload};
-use rune::{AppSpec, Cx, El, Tx, Waker};
+use easyscribe_core::{Paths, diarizer, logger, payload};
+use rune::{AppSpec, Tx};
 
 use app::{AppState, Init};
 
-static PATHS: OnceLock<Paths> = OnceLock::new();
-/// Set before `rune::run`; `AppSpec::init` is a plain function pointer.
+/// Set before the window opens; the window's `setup` is a plain function pointer.
 static FIRST_RUN: AtomicBool = AtomicBool::new(false);
 /// Process start time, shared with the UI thread so a first launch can log the
 /// same startup timings as a cached launch.
-pub(crate) static PROCESS_START: OnceLock<Instant> = OnceLock::new();
+static PROCESS_START: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 /// Seconds since the process started, for startup timing lines.
 pub(crate) fn startup_elapsed() -> f64 {
-    PROCESS_START
-        .get()
-        .map(|start| start.elapsed().as_secs_f64())
-        .unwrap_or(0.0)
+    PROCESS_START.elapsed().as_secs_f64()
+}
+
+/// What this process was started to do. Only [`Launch::Window`] opens the window.
+enum Launch {
+    /// `--worker diarize --wav <path>`: the child process that finds speakers.
+    FindSpeakers { wav: OsString },
+    /// `--mcp`
+    AgentServer,
+    /// `--selftest`
+    SelfTest,
+    /// `--check-start`
+    CheckStart,
+    /// `headless` is for screenshot tools: no instance lock, log file or startup dialogs.
+    Window { headless: bool },
+}
+
+impl Launch {
+    /// `Err` says what is wrong with a worker command line.
+    fn parse(args: &[OsString]) -> Result<Self, String> {
+        // `OsString` keeps a non-Unicode recording path usable.
+        let mut rest = args.iter();
+        let (mut worker, mut wav) = (None, None);
+        while let Some(arg) = rest.next() {
+            match arg.to_str() {
+                Some("--worker") => worker = Some(rest.next()),
+                Some("--wav") => wav = rest.next(),
+                _ => {}
+            }
+        }
+        if let Some(mode) = worker {
+            let mode = mode.ok_or("--worker needs a mode")?;
+            if mode != "diarize" {
+                return Err(format!("Unknown worker mode: {}", mode.to_string_lossy()));
+            }
+            let wav = wav.ok_or("--worker diarize needs --wav <path>")?.clone();
+            return Ok(Self::FindSpeakers { wav });
+        }
+        let has = |flag: &str| args.iter().any(|arg| arg == flag);
+        Ok(if has("--mcp") {
+            Self::AgentServer
+        } else if has("--selftest") {
+            Self::SelfTest
+        } else if has("--check-start") {
+            Self::CheckStart
+        } else {
+            let screenshot_tool = cfg!(feature = "snap")
+                && [
+                    "--snap",
+                    "--scene",
+                    "--list-scenes",
+                    "--script",
+                    "--desktop",
+                ]
+                .into_iter()
+                .any(has);
+            Self::Window {
+                headless: screenshot_tool || std::env::var_os("EASYSCRIBE_HEADLESS").is_some(),
+            }
+        })
+    }
 }
 
 fn main() {
-    let process_start = Instant::now();
-    PROCESS_START.set(process_start).ok();
+    LazyLock::force(&PROCESS_START);
     easyscribe_core::offline::install();
-    if let Some(code) = worker_mode() {
-        std::process::exit(code);
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    match Launch::parse(&args) {
+        Ok(Launch::FindSpeakers { wav }) => exit(find_speakers(Path::new(&wav))),
+        Ok(Launch::AgentServer) => exit(mcp::run()),
+        Ok(Launch::SelfTest) => exit(selftest::run(&tool_paths())),
+        // The program files are in place, and nothing more is asked for.
+        Ok(Launch::CheckStart) => {
+            tool_paths();
+        }
+        Ok(Launch::Window { headless }) => open_window(headless),
+        Err(problem) => {
+            eprintln!("{problem}");
+            exit(2);
+        }
     }
-    if mcp::requested() {
-        std::process::exit(mcp::run());
-    }
-    let headless = std::env::args().any(|a| {
-        matches!(a.as_str(), "--selftest" | "--check-start")
-            || cfg!(feature = "snap")
-                && matches!(
-                    a.as_str(),
-                    "--snap" | "--scene" | "--list-scenes" | "--script" | "--desktop"
-                )
-    }) || std::env::var_os("EASYSCRIBE_HEADLESS").is_some();
+}
 
+fn find_speakers(wav: &Path) -> i32 {
+    match Paths::discover() {
+        Ok(paths) => diarizer::run_diarize_worker(&paths, wav),
+        Err(error) => {
+            eprintln!("The diarization worker could not prepare its files: {error}");
+            1
+        }
+    }
+}
+
+/// What `--selftest` and `--check-start` need before they run. Never a dialog.
+fn tool_paths() -> Paths {
+    platform::set_app_identity();
+    paths_or_exit(Paths::discover(), true)
+}
+
+fn paths_or_exit(paths: easyscribe_core::Result<Paths>, headless: bool) -> Paths {
+    paths.unwrap_or_else(|error| {
+        let text = format!("EasyScribe could not prepare its program files:\n\n{error}");
+        if headless {
+            eprintln!("{text}");
+        } else {
+            dialogs::error("EasyScribe cannot start", &text);
+        }
+        exit(1)
+    })
+}
+
+/// Take the instance lock, do what must happen before the window, and show it.
+fn open_window(headless: bool) {
     // One GUI instance per user. Without this, a second launch deletes the
     // first one's temp files, offers to recover its live recording, and can
     // extract over the runtime it is using.
-    let _instance_lock = if headless {
-        None
-    } else {
-        match payload::acquire_instance_lock() {
-            Ok(file) => Some(file),
-            Err(error) => {
-                dialogs::error("EasyScribe is already running", &error.to_string());
-                std::process::exit(0);
-            }
-        }
-    };
-
+    let _instance_lock = (!headless).then(|| {
+        payload::acquire_instance_lock().unwrap_or_else(|error| {
+            dialogs::error("EasyScribe is already running", &error.to_string());
+            exit(0)
+        })
+    });
     platform::set_app_identity();
-
     // Start file logging before the payload check. A first launch creates its
     // splash window and unpacks the runtime before `app::startup` runs, so
     // without this the splash, prepare and first-window timings never reach
     // the log. `logger::setup` is idempotent.
-    if !headless {
-        let logs_dir = payload::data_root_before_prepare().join("logs");
-        if let Err(error) = easyscribe_core::logger::setup(&logs_dir) {
-            eprintln!("EasyScribe: could not start file logging: {error}");
-        }
+    if !headless
+        && let Err(error) = logger::setup(&payload::data_root_before_prepare().join("logs"))
+    {
+        eprintln!("EasyScribe: could not start file logging: {error}");
     }
-
     // A first launch shows its unpacking progress in the window. Cached
-    // launches, development builds and headless snapshots take the direct path
-    // and behave exactly as before.
+    // launches, development builds and headless snapshots take the direct path.
     let first_run = !headless && payload::needs_prepare().unwrap_or(false);
     let paths = if first_run {
-        match Paths::at(payload::data_root()) {
-            Ok(paths) => paths,
-            Err(error) => {
-                dialogs::error(
-                    "EasyScribe cannot start",
-                    &format!("EasyScribe could not prepare its program files:\n\n{error}"),
-                );
-                std::process::exit(1);
-            }
-        }
+        Paths::at(payload::data_root())
     } else {
-        match Paths::discover() {
-            Ok(paths) => paths,
-            Err(error) => {
-                let text = format!("EasyScribe could not prepare its program files:\n\n{error}");
-                if headless {
-                    eprintln!("{text}");
-                } else {
-                    dialogs::error("EasyScribe cannot start", &text);
-                }
-                std::process::exit(1);
-            }
-        }
+        Paths::discover()
     };
-
+    let paths = paths_or_exit(paths, headless);
     if !headless && !first_run {
         app::startup(&paths);
         log::info!(
             "startup: paths ready in {:.3}s, payload prepare {:.3}s",
-            process_start.elapsed().as_secs_f64(),
+            startup_elapsed(),
             payload::last_prepare_seconds()
         );
         app::recover_before_ui(&paths);
     }
-
-    if std::env::args().any(|arg| arg == "--selftest") {
-        std::process::exit(selftest::run(&paths));
-    }
-    // The program files are in place, and nothing more is asked for.
-    if std::env::args().any(|arg| arg == "--check-start") {
-        return;
-    }
-
-    let cleanup_data = paths.data_dir.clone();
-    let cleanup_paths = paths.clone();
-    let cleanup_base = paths.base_dir.clone();
-    let _ = PATHS.set(paths);
     FIRST_RUN.store(first_run, Ordering::Relaxed);
+    run_window(paths, first_run);
+}
 
-    let height = initial_height();
-    let spec = AppSpec {
-        title: concat!("EasyScribe ", env!("CARGO_PKG_VERSION")).into(),
-        size: (900.0, height),
-        min_size: Some((760.0, 600.0)),
-        init,
-        view,
-        #[cfg(feature = "snap")]
-        scenes: scenes::SCENES,
-        #[cfg(not(feature = "snap"))]
-        scenes: &[],
-        fonts: &[
-            include_bytes!("../../../assets/fonts/AtkinsonHyperlegibleNext.ttf"),
-            include_bytes!("../../../assets/fonts/AtkinsonHyperlegibleMono.ttf"),
-        ],
-        families: ("Atkinson Hyperlegible Next", "Atkinson Hyperlegible Mono"),
-        setup: Some(setup),
-        poll: Some(poll),
-        on_key: Some(on_key),
-    };
-    rune::App::new(spec)
+fn run_window(paths: Paths, first_run: bool) {
+    let cleanup = paths.clone();
+    rune::App::new(window_spec())
+        .init(move || {
+            AppState::new(Init {
+                paths,
+                preparing: first_run,
+            })
+        })
         // Mac: a normal title bar. By default the window buttons lie on the tabs.
         .chrome(rune::Chrome {
             full_size_content: false,
@@ -173,10 +210,7 @@ fn main() {
         })
         .on_window(move |window| {
             platform::set_window_icon(window);
-            log::info!(
-                "startup: first window after {:.3}s",
-                process_start.elapsed().as_secs_f64()
-            );
+            log::info!("startup: first window after {:.3}s", startup_elapsed());
             // Start the old-runtime cleanup only once the window exists, so
             // deleting a previous ~1.9 GB runtime never delays the first frame.
             // A first launch cleans up after its own extraction via
@@ -184,10 +218,10 @@ fn main() {
             static CLEANUP: std::sync::Once = std::sync::Once::new();
             if !first_run {
                 CLEANUP.call_once(|| {
-                    payload::spawn_cleanup(cleanup_data.clone(), cleanup_base.clone());
-                    app::spawn_agent_copy(&cleanup_paths);
+                    payload::spawn_cleanup(cleanup.data_dir.clone(), cleanup.base_dir.clone());
+                    app::spawn_agent_copy(&cleanup);
                     if cfg!(target_os = "macos") {
-                        easyscribe_core::openasr::warm_up(cleanup_paths.clone());
+                        easyscribe_core::openasr::warm_up(cleanup.clone());
                     }
                 });
             }
@@ -196,78 +230,30 @@ fn main() {
         .run();
 }
 
-/// Hidden child-process entry points. The main window is never created.
-fn worker_mode() -> Option<i32> {
-    // args_os keeps a non-Unicode recording path usable. The old args()
-    // iterator panicked before the worker could report an error.
-    let mut args = std::env::args_os().skip(1);
-    let mut worker = false;
-    let mut mode = None;
-    let mut wav = None;
-    while let Some(arg) = args.next() {
-        match arg.to_str() {
-            Some("--worker") => {
-                worker = true;
-                mode = args.next();
+fn window_spec() -> AppSpec<AppState> {
+    AppSpec {
+        min_size: Some((760.0, 600.0)),
+        #[cfg(feature = "snap")]
+        scenes: scenes::SCENES,
+        fonts: &[
+            include_bytes!("../../../assets/fonts/AtkinsonHyperlegibleNext.ttf"),
+            include_bytes!("../../../assets/fonts/AtkinsonHyperlegibleMono.ttf"),
+        ],
+        families: ("Atkinson Hyperlegible Next", "Atkinson Hyperlegible Mono"),
+        setup: Some(|s, waker| {
+            s.set_waker(waker);
+            if FIRST_RUN.load(Ordering::Relaxed) {
+                s.begin_prepare();
             }
-            Some("--wav") => wav = args.next(),
-            _ => {}
-        }
+        }),
+        poll: Some(|s, _, _| s.poll()),
+        on_key: Some(|s, event, _| s.handle_key(event)),
+        ..AppSpec::without_init(
+            concat!("EasyScribe ", env!("CARGO_PKG_VERSION")),
+            (900.0, initial_height()),
+            |s, _| views::view(s),
+        )
     }
-    if !worker {
-        return None;
-    }
-    let Some(mode) = mode else {
-        eprintln!("--worker needs a mode");
-        return Some(2);
-    };
-    if mode.to_str() != Some("diarize") {
-        eprintln!("Unknown worker mode: {}", mode.to_string_lossy());
-        return Some(2);
-    }
-    let Some(wav) = wav else {
-        eprintln!("--worker diarize needs --wav <path>");
-        return Some(2);
-    };
-    let paths = match Paths::discover() {
-        Ok(paths) => paths,
-        Err(error) => {
-            eprintln!("The diarization worker could not prepare its files: {error}");
-            return Some(1);
-        }
-    };
-    Some(easyscribe_core::diarizer::run_diarize_worker(
-        &paths,
-        std::path::Path::new(&wav),
-    ))
-}
-
-fn init() -> AppState {
-    let preparing = FIRST_RUN.load(Ordering::Relaxed);
-    let paths = PATHS
-        .get()
-        .cloned()
-        .unwrap_or_else(|| Paths::discover().expect("EasyScribe paths"));
-    AppState::new(Init { paths, preparing })
-}
-
-fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
-    views::view(s)
-}
-
-fn setup(s: &mut AppState, waker: Waker) {
-    s.set_waker(waker);
-    if FIRST_RUN.load(Ordering::Relaxed) {
-        s.begin_prepare();
-    }
-}
-
-fn poll(s: &mut AppState, _now: f64, _tx: &mut Tx) -> bool {
-    s.poll()
-}
-
-fn on_key(s: &mut AppState, event: &rune::KeyEvent, _tx: &mut Tx) -> bool {
-    s.handle_key(event)
 }
 
 /// Temporary files never outlive a session. Interrupted recordings live in `recordings/` and are handled by
@@ -276,7 +262,7 @@ fn on_close(s: &mut AppState, _tx: &mut Tx) {
     if let Some(cancel) = &s.cancel {
         cancel.cancel();
     }
-    easyscribe_core::logger::clean_temp_files(&s.paths.temp_dir);
+    logger::clean_temp_files(&s.paths.temp_dir);
 }
 
 /// The window fits the screen: 820 pt at 1080p, 678 pt
