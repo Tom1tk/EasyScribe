@@ -137,7 +137,6 @@ pub fn write_transcript(output_path: &Path, text: &str) -> Result<()> {
         file.write_all(format!("{text}\n").as_bytes())?;
         file.sync_all()?;
         drop(file);
-        let _ = std::fs::remove_file(output_path);
         std::fs::rename(&tmp, output_path)
     };
     write().map_err(|e| {

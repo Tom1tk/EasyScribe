@@ -125,7 +125,6 @@ pub fn recover_pcm_to_wav(
             .write(true)
             .open(&tmp)?
             .sync_all()?;
-        let _ = std::fs::remove_file(wav_path);
         std::fs::rename(&tmp, wav_path)?;
         Ok(())
     };
