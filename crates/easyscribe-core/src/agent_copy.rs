@@ -147,8 +147,7 @@ fn replace(staged: &Path, target: &Path) -> Result<()> {
     }
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_nanos())
-        .unwrap_or_default();
+        .map_or_default(|elapsed| elapsed.as_nanos());
     let retired = target.with_file_name(format!("{RETIRED_PREFIX}{stamp}"));
     std::fs::rename(target, &retired)?;
     if let Err(error) = std::fs::rename(staged, target) {

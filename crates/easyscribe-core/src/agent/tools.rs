@@ -412,8 +412,7 @@ fn list_recordings(runtime: &Runtime, args: &Args) -> ToolResult {
 fn transcripts_of<'a>(media: &str, files: &'a [(String, std::fs::Metadata)]) -> Vec<&'a str> {
     let stem = Path::new(media)
         .file_stem()
-        .map(|stem| stem.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|stem| stem.to_string_lossy().into_owned());
     let exact = format!("{stem}.txt");
     let prefix = format!("{stem} (");
     let mut found: Vec<&str> = files
@@ -432,8 +431,8 @@ fn transcripts_of<'a>(media: &str, files: &'a [(String, std::fs::Metadata)]) -> 
 
 /// The log files, newest first.
 fn log_files(dir: &Path) -> Vec<String> {
-    let mut logs: Vec<(String, Option<SystemTime>)> = std::fs::read_dir(dir)
-        .map(|entries| {
+    let mut logs: Vec<(String, Option<SystemTime>)> =
+        std::fs::read_dir(dir).map_or_default(|entries| {
             entries
                 .flatten()
                 .filter_map(|entry| {
@@ -442,8 +441,7 @@ fn log_files(dir: &Path) -> Vec<String> {
                         .then(|| (name, entry.metadata().and_then(|m| m.modified()).ok()))
                 })
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     logs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
     logs.into_iter().map(|(name, _)| name).collect()
 }

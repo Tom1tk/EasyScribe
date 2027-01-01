@@ -83,7 +83,7 @@ fn run() -> Result<(), String> {
     }
     let footer = payload::pack(&binary, &payload_dir, &out, &version, &build_id, update)
         .map_err(|e| e.to_string())?;
-    let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or_default();
+    let size = std::fs::metadata(&out).map_or_default(|m| m.len());
     println!(
         "Wrote {} ({:.1} MB), build {}, payload {:.1} MB",
         out.display(),

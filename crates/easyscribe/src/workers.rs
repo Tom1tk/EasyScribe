@@ -274,7 +274,7 @@ fn record(
     if request.mode == RecordMode::Live {
         outbox.status(easyscribe_core::Status::Finishing);
     }
-    let lines = live.map(|live| live.finish(outbox)).unwrap_or_default();
+    let lines = live.map_or_default(|live| live.finish(outbox));
     save_recording(&mut recorder, request, &lines, outbox)
 }
 
@@ -391,9 +391,7 @@ fn save_recording(
         outbox.log(&format!(
             "[Warning] Could not save to {}. The recording is in {}",
             request.dest_dir.display(),
-            wav.parent()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default()
+            wav.parent().map_or_default(|p| p.display().to_string())
         ));
     }
     outbox.log(&format!("[Done] Audio saved: {}", wav.display()));
