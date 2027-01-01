@@ -9,8 +9,6 @@
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
-use fs2::FileExt;
-
 use crate::Result;
 
 const PREFIX: &str = "agent-";
@@ -32,7 +30,7 @@ impl Workspace {
         let dir = temp_root.join(format!("{PREFIX}{}", std::process::id()));
         std::fs::create_dir_all(&dir)?;
         let lock = File::create(dir.join(LOCK_NAME))?;
-        lock.try_lock_exclusive()?;
+        lock.try_lock().map_err(std::io::Error::from)?;
         Ok(Self {
             dir,
             lock: Some(lock),
@@ -46,10 +44,8 @@ impl Workspace {
 
 impl Drop for Workspace {
     fn drop(&mut self) {
-        if let Some(lock) = self.lock.take() {
-            let _ = FileExt::unlock(&lock);
-            drop(lock);
-        }
+        // Close the lock file, which unlocks it, before removing its folder.
+        drop(self.lock.take());
         if let Err(error) = std::fs::remove_dir_all(&self.dir) {
             log::warn!("Could not remove the agent temp folder: {error}");
         }
@@ -79,21 +75,15 @@ fn remove_stale(temp_root: &Path) {
 }
 
 fn in_use(dir: &Path) -> bool {
-    let Ok(file) = File::open(dir.join(LOCK_NAME)) else {
-        return false;
-    };
-    match file.try_lock_exclusive() {
-        Ok(()) => {
-            let _ = FileExt::unlock(&file);
-            false
-        }
-        Err(_) => true,
-    }
+    // Dropping the file gives the lock back.
+    File::open(dir.join(LOCK_NAME)).is_ok_and(|file| file.try_lock().is_err())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Older versions lock with fs2; their folders must stay safe from this one.
+    use fs2::FileExt;
 
     #[test]
     fn creates_a_locked_folder_and_removes_it_on_drop() {
