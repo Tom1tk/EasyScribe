@@ -275,6 +275,42 @@ fn update_reuses_the_downloaded_files_of_an_earlier_runtime() {
     assert!(cache_complete(&runtime, &footer));
 }
 
+/// An update must go on finding files in the runtimes that earlier releases
+/// left behind, so this is their `manifest.json` and not one written here.
+#[test]
+fn reads_the_manifest_of_an_earlier_release() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("v1-00000000000000000000000000000000");
+    std::fs::create_dir_all(&runtime).unwrap();
+    std::fs::write(runtime.join(RUNTIME_MARKER), "{}").unwrap();
+    std::fs::write(
+        runtime.join("manifest.json"),
+        r#"{
+  "schema": 1,
+  "app": "EasyScribe",
+  "app_version": "5.0.0",
+  "payload_format": 1,
+  "target": "windows-x86_64",
+  "built_utc": "2026-12-30T10:00:00.000000000+00:00",
+  "build_id": "0123456789ab",
+  "total_uncompressed": 12,
+  "files": [
+    {"path": "LICENSE", "size": 5, "method": "deflate", "sha256": "aa"},
+    {"path": "ffmpeg/ffmpeg.exe", "size": 7, "method": "kept", "sha256": "bb", "kept": true},
+    {"path": "../outside", "size": 7, "method": "store", "sha256": "cc"}
+  ]
+}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        earlier_runtime_files(dir.path()),
+        [
+            ("aa".into(), 5, runtime.join("LICENSE")),
+            ("bb".into(), 7, runtime.join("ffmpeg/ffmpeg.exe")),
+        ]
+    );
+}
+
 #[test]
 fn update_without_an_earlier_runtime_asks_for_the_full_exe() {
     let dir = tempfile::tempdir().unwrap();
