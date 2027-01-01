@@ -18,6 +18,7 @@ use super::{add, lock};
 use crate::model::Status;
 use crate::outputs::{file_name, unique_output_path};
 use crate::report::{CancelToken, Reporter};
+use crate::transcriber::TranscribeRequest;
 use crate::{Error, Result};
 
 /// The most activity lines one job keeps. Later lines are counted, not kept.
@@ -25,19 +26,10 @@ const MAX_LOG_LINES: usize = 50_000;
 /// The most transcript text `get_job` returns, in bytes.
 const MAX_TRANSCRIPT_BYTES: usize = 2 * 1024 * 1024;
 
-/// What a job asks the pipeline to do.
-#[derive(Debug, Clone)]
-pub struct JobSpec {
-    pub input: PathBuf,
-    pub output: PathBuf,
-    pub timestamps: bool,
-    pub find_speakers: bool,
-}
-
 /// The work behind a job. The real one extracts and transcribes; tests use a
 /// fake so they run without models.
 pub type Pipeline =
-    Arc<dyn Fn(&JobSpec, &CancelToken, Arc<dyn Reporter>) -> Result<()> + Send + Sync>;
+    Arc<dyn Fn(&TranscribeRequest, &CancelToken, &dyn Reporter) -> Result<()> + Send + Sync>;
 
 /// Tells the worker whether agents may still run jobs. Re-read before each
 /// job, so turning access off in the window stops jobs that were waiting.
@@ -107,7 +99,7 @@ impl JobState {
 
 struct Job {
     id: String,
-    spec: JobSpec,
+    spec: TranscribeRequest,
     state: JobState,
     log: Vec<String>,
     log_dropped: usize,
@@ -202,7 +194,7 @@ impl Shared {
     }
 
     /// Wait for the next job and mark it running. `None` once shut down.
-    fn start_next(&self) -> Option<(usize, String, JobSpec, CancelToken)> {
+    fn start_next(&self) -> Option<(usize, String, TranscribeRequest, CancelToken)> {
         let mut state = self
             .changed
             .wait_while(lock(&self.state), |state| {
@@ -260,7 +252,7 @@ impl JobQueue {
     }
 
     /// Queue a job and return its summary.
-    pub fn submit(&self, spec: JobSpec) -> Value {
+    pub fn submit(&self, spec: TranscribeRequest) -> Value {
         let mut state = lock(&self.shared.state);
         let id = format!("job-{}", state.jobs.len() + 1);
         log::info!(
@@ -415,11 +407,11 @@ fn worker_loop(shared: &Arc<Shared>, pipeline: &Pipeline, access: &AccessCheck) 
     while let Some((index, id, spec, cancel)) = shared.start_next() {
         let result = if access() {
             log::info!("Agent job {id} started: {}", file_name(&spec.input));
-            let reporter = Arc::new(JobReporter {
+            let reporter = JobReporter {
                 shared: shared.clone(),
                 index,
-            });
-            pipeline(&spec, &cancel, reporter)
+            };
+            pipeline(&spec, &cancel, &reporter)
         } else {
             Err(Error::Settings(
                 "Agent access was turned off in EasyScribe before this job started.".into(),

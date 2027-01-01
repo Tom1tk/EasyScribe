@@ -1,8 +1,8 @@
 //! Speaker diarization and its time estimate.
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::audio::{load_wav_float32, wav_duration};
@@ -48,7 +48,7 @@ pub fn save_measured_speed(paths: &Paths, audio_path: &Path, segments: &[Segment
 fn diarize(
     paths: &Paths,
     audio_path: &Path,
-    reporter: Arc<dyn Reporter>,
+    reporter: &'static dyn Reporter,
 ) -> Result<(Vec<Turn>, f64)> {
     if !paths.diarization_available() {
         return Err(Error::Diarization("The speaker models are missing.".into()));
@@ -72,13 +72,12 @@ fn diarize(
     };
     let mut engine = LocalDiarizer::new(&paths.separator_model, &paths.embedding_model, config)?;
 
-    let progress_reporter = reporter.clone();
     let progress = Box::new(move |done: i32, total: i32| -> i32 {
         if total > 0 {
             let percent = 100 * done / total;
-            progress_reporter.progress(f64::from(percent) / 100.0);
+            reporter.progress(f64::from(percent) / 100.0);
             if done * 10 / total != (done - 1) * 10 / total {
-                progress_reporter.log(&format!("[Diarize] Progress: {percent}%"));
+                reporter.log(&format!("[Diarize] Progress: {percent}%"));
             }
         }
         0
@@ -123,7 +122,7 @@ pub fn diarize_in_child(
     paths: &Paths,
     audio_path: &Path,
     cancel: &CancelToken,
-    reporter: Arc<dyn Reporter>,
+    reporter: &dyn Reporter,
 ) -> Result<(Vec<Turn>, f64)> {
     let child = child::command(&std::env::current_exe()?)
         .args(["--worker", "diarize", "--wav"])
@@ -200,7 +199,7 @@ pub fn run_diarize_worker(paths: &Paths, wav: &Path) -> i32 {
         }
     }
 
-    let (message, code) = match diarize(paths, wav, Arc::new(JsonReporter)) {
+    let (message, code) = match diarize(paths, wav, &JsonReporter) {
         Ok((turns, took_sec)) => (Message::Turns { turns, took_sec }, 0),
         Err(error) => (Message::Error(error.to_string()), 1),
     };
@@ -247,17 +246,20 @@ pub fn fmt_estimate(seconds: f64) -> String {
     }
 }
 
-/// The labels/clips/shares delivered to the speaker naming panel.
-#[derive(Debug, Clone)]
-pub struct SpeakerPreview {
-    pub speaker_map: std::collections::HashMap<String, String>,
-    pub clips: std::collections::HashMap<String, PathBuf>,
-    pub shares: std::collections::HashMap<String, f64>,
+/// One voice found in the audio, for a person to name.
+#[derive(Debug)]
+pub struct Speaker {
+    pub id: String,
+    /// "Speaker 1", kept when no name is typed.
+    pub name: String,
+    pub clip: Option<PathBuf>,
+    /// The part of all the talking, 0 to 1.
+    pub share: f64,
 }
 
-/// A blocking callback implemented by the UI: show the panel, wait for names.
+/// Asks a person for the names and waits. Returns the name for each speaker id.
 pub trait SpeakerNaming: Send + Sync {
-    fn ask(&self, preview: &mut SpeakerPreview) -> Result<()>;
+    fn ask(&self, speakers: Vec<Speaker>) -> Result<HashMap<String, String>>;
 }
 
 #[cfg(test)]
@@ -273,12 +275,8 @@ mod tests {
         for threads in ["1", "4", "8"] {
             // SAFETY: this ignored benchmark is run alone.
             unsafe { std::env::set_var("EASYSCRIBE_NUM_THREADS", threads) };
-            let (turns, seconds) = diarize(
-                &paths,
-                Path::new(&wav),
-                Arc::new(crate::report::SilentReporter),
-            )
-            .unwrap();
+            let (turns, seconds) =
+                diarize(&paths, Path::new(&wav), &crate::report::SilentReporter).unwrap();
             println!(
                 "threads={threads} compute={seconds:.2}s turns={}",
                 turns.len()

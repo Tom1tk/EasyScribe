@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::child::{self, Line};
+use crate::outputs::file_name;
 use crate::{CancelToken, Error, Paths, Reporter, Result};
 
 /// Offline/GDPR: let ffmpeg read local files only. Must come before `-i`.
@@ -47,7 +48,7 @@ pub fn extract_audio(
     let result = if is_ready_wav(input) {
         log(format!(
             "[ffmpeg] Already mono 16 kHz PCM WAV — copying directly: {}",
-            filename(input)
+            file_name(input)
         ));
         std::fs::copy(input, &temp).map(|_| ()).map_err(Error::from)
     } else {
@@ -84,9 +85,9 @@ fn convert(
 ) -> Result<()> {
     log(format!(
         "[ffmpeg] Extracting audio → mono 16 kHz PCM WAV: {}",
-        filename(input)
+        file_name(input)
     ));
-    log(format!("[ffmpeg] Temp file: {}", filename(temp)));
+    log(format!("[ffmpeg] Temp file: {}", file_name(temp)));
     let child = child::command(&paths.ffmpeg_bin)
         .arg("-y")
         .args(LOCAL_FILES_ONLY)
@@ -146,7 +147,7 @@ fn convert(
     let size_kb = std::fs::metadata(temp)?.len() / 1024;
     log(format!(
         "[ffmpeg] Extraction complete — {size_kb} KB written to {}",
-        filename(temp)
+        file_name(temp)
     ));
     Ok(())
 }
@@ -184,12 +185,6 @@ pub fn validate_ffmpeg(paths: &Paths) -> Result<()> {
         "ffmpeg not found at: {}",
         paths.ffmpeg_bin.display()
     )))
-}
-
-fn filename(path: &Path) -> &str {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("?")
 }
 
 #[cfg(test)]

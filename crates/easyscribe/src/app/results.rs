@@ -45,12 +45,11 @@ impl AppState {
 
     /// "Try again" has something to do. A missing program file cannot be retried.
     pub fn can_retry(&self) -> bool {
-        match self.phase() {
-            Phase::Finished(Outcome::Partial | Outcome::Stopped | Outcome::Failed) => {
-                matches!(self.job, Job::Files | Job::Record) || self.recording_exists()
-            }
-            _ => false,
-        }
+        let unfinished = matches!(
+            self.phase(),
+            Phase::Finished(Outcome::Partial | Outcome::Stopped | Outcome::Failed)
+        );
+        unfinished && (matches!(self.job, Job::Files | Job::Record) || self.recording_exists())
     }
 
     pub fn retry(&mut self) {
@@ -207,7 +206,7 @@ impl AppState {
     pub(super) fn finish_find(&mut self, end: FindEnd, took: f64) {
         match end {
             FindEnd::Saved(output) => {
-                let name = outputs::shorten(&file_name(&output), 70);
+                let name = outputs::shorten(&outputs::file_name(&output), 70);
                 self.last_output_folder = output.parent().map(Path::to_path_buf);
                 self.last_transcript = Some(output);
                 let activity = self.end_job("Speakers added", Outcome::Done);
@@ -309,7 +308,7 @@ impl AppState {
                 );
                 self.rename_note_tone = Tone::Crimson;
             }
-            Err(rename::RenameError::Invalid(_)) | Err(rename::RenameError::Io(_)) => {
+            Err(rename::RenameError::Io(_)) => {
                 self.rename_note = "Could not rename. If the file is open in another program, close it and try again.".into();
                 self.rename_note_tone = Tone::Crimson;
             }

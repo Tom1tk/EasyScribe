@@ -2,7 +2,7 @@
 
 use std::sync::mpsc;
 
-use easyscribe_core::diarizer::{SpeakerNaming, SpeakerPreview};
+use easyscribe_core::diarizer::{Speaker, SpeakerNaming};
 use easyscribe_core::{Error, Reporter};
 
 use super::*;
@@ -48,19 +48,11 @@ impl Reporter for Outbox {
     }
 }
 
-/// The worker-side half of the embedded naming panel.
 impl SpeakerNaming for Outbox {
-    fn ask(&self, preview: &mut SpeakerPreview) -> easyscribe_core::Result<()> {
-        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-        self.send(Event::AskNames(preview.clone(), reply_tx));
-        // The window answers, or drops `reply_tx` when it will not.
-        match reply_rx.recv() {
-            Ok(NamingReply::Save(map)) => {
-                preview.speaker_map = map;
-                Ok(())
-            }
-            Ok(NamingReply::Skip) => Ok(()),
-            Ok(NamingReply::Cancel) | Err(_) => Err(Error::Cancelled),
-        }
+    fn ask(&self, speakers: Vec<Speaker>) -> easyscribe_core::Result<HashMap<String, String>> {
+        let (reply, names) = mpsc::sync_channel(1);
+        self.send(Event::AskNames(speakers, reply));
+        // The window drops `reply` when the job is stopped.
+        names.recv().map_err(|_| Error::Cancelled)
     }
 }

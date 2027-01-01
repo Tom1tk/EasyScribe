@@ -9,7 +9,7 @@ use super::record::live_words;
 use super::{Screen, action, note, page, percent, recordings};
 use crate::app::{
     Activity, AppState, BarMode, FileEntry, FileState, Job, MessageKind, NOT_READABLE, NamingRow,
-    Outcome, file_name,
+    Outcome,
 };
 use crate::theme::{C, metric, type_};
 use crate::widgets::{
@@ -23,7 +23,7 @@ fn current_name(s: &AppState) -> Option<String> {
     match (s.job, working) {
         (Job::Files, Some(file)) => Some(file.name()),
         (Job::Files, None) => None,
-        _ => s.last_recording.as_deref().map(file_name),
+        _ => s.last_recording.as_deref().map(outputs::file_name),
     }
     .map(|name| outputs::shorten(&name, 48))
 }
@@ -329,7 +329,8 @@ pub fn naming(s: &AppState) -> Screen {
     (page("naming", vec![top, card(rows)]), left, buttons)
 }
 
-fn speaker(index: usize, speaker: &NamingRow) -> El {
+fn speaker(index: usize, row: &NamingRow) -> El {
+    let NamingRow { speaker, edit } = row;
     let clip = speaker.clip.clone();
     let (label, icon) = match clip {
         Some(_) => ("Play sample", Some(Icon::Play)),
@@ -339,10 +340,10 @@ fn speaker(index: usize, speaker: &NamingRow) -> El {
         s.play_clip(clip.as_ref());
     })
     .w(136.0)
-    .label(format!("{label}, {}", speaker.default_name));
-    let input = text_input(&speaker.edit, type_::BODY)
+    .label(format!("{label}, {}", speaker.name));
+    let input = text_input(edit, type_::BODY)
         .key(format!("speaker-name-{index}"))
-        .label(format!("Name for {}", speaker.default_name))
+        .label(format!("Name for {}", speaker.name))
         .placeholder("Type a name", C.muted)
         .on_edit(move |s: &mut AppState| {
             &mut s.naming.as_mut().expect("naming panel").rows[index].edit
@@ -351,23 +352,20 @@ fn speaker(index: usize, speaker: &NamingRow) -> El {
     let row = line()
         .key(format!("speaker-{index}"))
         .child(
-            strong(speaker.default_name.clone(), C.amber_ink)
+            strong(speaker.name.clone(), C.amber_ink)
                 .min_w(80.0)
                 .shrink_by(0.0),
         )
         .child(sample)
         .child(field(input));
-    match speaker.share {
-        Some(share) => row.child(
-            body(
-                format!(
-                    "{}% of the talking",
-                    (share * 100.0).round_ties_even() as i32
-                ),
-                C.muted,
-            )
-            .min_w(118.0),
-        ),
-        None => row,
-    }
+    row.child(
+        body(
+            format!(
+                "{}% of the talking",
+                (speaker.share * 100.0).round_ties_even() as i32
+            ),
+            C.muted,
+        )
+        .min_w(118.0),
+    )
 }

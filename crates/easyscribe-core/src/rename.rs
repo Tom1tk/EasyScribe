@@ -84,13 +84,10 @@ pub fn rename_all(
 ) -> Result<BTreeMap<PathBuf, PathBuf>, RenameError> {
     let mut plan: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(paths.len());
     for path in paths {
-        let name = path
+        let rest = path
             .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or_else(|| RenameError::Invalid(path.display().to_string()))?;
-        let rest = name
-            .strip_prefix(old_stem)
-            .ok_or_else(|| RenameError::Invalid(name.to_owned()))?;
+            .and_then(|name| name.to_str()?.strip_prefix(old_stem))
+            .ok_or_else(|| std::io::Error::other("the file has an unexpected name"))?;
         let new_path = path.with_file_name(format!("{new_stem}{rest}"));
         plan.push((path.clone(), new_path));
     }
@@ -122,8 +119,6 @@ pub fn rename_all(
 pub enum RenameError {
     #[error("a file named \"{0}\" already exists")]
     Exists(String),
-    #[error("could not rename {0}")]
-    Invalid(String),
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }

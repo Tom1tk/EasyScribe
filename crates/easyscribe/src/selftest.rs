@@ -169,19 +169,15 @@ impl Reporter for CaptureReporter {
     }
 }
 
-fn transcribe(
-    paths: &Paths,
-    wav: &Path,
-    reporter: Arc<dyn Reporter>,
-) -> Result<Vec<Segment>, String> {
-    openasr::transcribe_file(paths, wav, &CancelToken::new(), &reporter).map_err(|e| e.to_string())
+fn transcribe(paths: &Paths, wav: &Path, reporter: &dyn Reporter) -> Result<Vec<Segment>, String> {
+    openasr::transcribe_file(paths, wav, &CancelToken::new(), reporter).map_err(|e| e.to_string())
 }
 
 /// The graphics card and the processor may write a word or a comma
 /// differently, so compare words and allow a few to differ.
 fn check_speech(paths: &Paths, wav: &Path, expected: &str) -> Result<(), String> {
     const MOST_WRONG: f64 = 0.15;
-    let segments = transcribe(paths, wav, Arc::new(SilentReporter))?;
+    let segments = transcribe(paths, wav, &SilentReporter)?;
     let actual = transcript::build_plain_transcript(&segments, false);
     let (want, got) = (words(expected), words(&actual));
     let wrong = word_errors(&want, &got) as f64 / want.len().max(1) as f64;
@@ -269,8 +265,7 @@ fn check_speakers(paths: &Paths, wav: &Path) -> Result<(), String> {
     // The child inherits this deadline, so a hung diarization fails the gate
     // instead of waiting for the CI job timeout.
     unsafe { std::env::set_var("EASYSCRIBE_DIARIZE_TIMEOUT_SEC", "180") };
-    let result =
-        diarizer::diarize_in_child(paths, wav, &CancelToken::new(), Arc::new(SilentReporter));
+    let result = diarizer::diarize_in_child(paths, wav, &CancelToken::new(), &SilentReporter);
     // SAFETY: as above, no other thread uses the environment.
     unsafe { std::env::remove_var("EASYSCRIBE_DIARIZE_TIMEOUT_SEC") };
     let (turns, _) = result.map_err(|e| e.to_string())?;
@@ -284,10 +279,10 @@ fn check_speakers(paths: &Paths, wav: &Path) -> Result<(), String> {
 /// found" log, never a hallucinated "Thank you." and a long decode.
 fn check_silence(paths: &Paths) -> Result<(), String> {
     let path = paths.temp_dir.join("selftest_silence.wav");
-    let capture = Arc::new(CaptureReporter::default());
+    let capture = CaptureReporter::default();
     let result = audio::write_mono_i16(&path, 16_000, &vec![0; 5 * 16_000])
         .map_err(|e| e.to_string())
-        .and_then(|()| transcribe(paths, &path, capture.clone()));
+        .and_then(|()| transcribe(paths, &path, &capture));
     let _ = std::fs::remove_file(&path);
     let segments = result?;
     if !segments.is_empty() {

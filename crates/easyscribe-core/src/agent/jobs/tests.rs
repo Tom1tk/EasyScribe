@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// first when one is given, so tests can hold a job in `running`.
 pub(crate) fn fake_pipeline(gate: Option<Arc<AtomicBool>>, fail: bool) -> Pipeline {
     Arc::new(
-        move |spec: &JobSpec, cancel: &CancelToken, reporter: Arc<dyn Reporter>| {
+        move |spec: &TranscribeRequest, cancel: &CancelToken, reporter: &dyn Reporter| {
             reporter.status(Status::Transcribing);
             reporter.log("[Transcribe] Starting");
             reporter.log("hello");
@@ -30,8 +30,8 @@ pub(crate) fn always() -> AccessCheck {
     Arc::new(|| true)
 }
 
-fn spec(dir: &Path, name: &str) -> JobSpec {
-    JobSpec {
+fn spec(dir: &Path, name: &str) -> TranscribeRequest {
+    TranscribeRequest {
         input: dir.join(format!("{name}.wav")),
         output: dir.join(format!("{name}.txt")),
         timestamps: false,

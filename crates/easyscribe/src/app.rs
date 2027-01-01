@@ -13,16 +13,17 @@ mod startup;
 #[cfg(test)]
 mod tests;
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::time::{Duration, Instant};
 
-use easyscribe_core::diarizer::SpeakerPreview;
+use easyscribe_core::diarizer::Speaker;
 use easyscribe_core::gpu::{Card, SpeechDevice};
 use easyscribe_core::live::LiveEvent;
 use easyscribe_core::{
-    CancelToken, Paths, PauseToken, Segment, Status, payload, settings::Settings,
+    CancelToken, Paths, PauseToken, Segment, Status, outputs, payload, settings::Settings,
 };
 use rune::{TextEdit, Waker};
 
@@ -111,17 +112,9 @@ impl FileEntry {
         }
     }
 
-    pub fn name(&self) -> String {
-        file_name(&self.path)
+    pub fn name(&self) -> Cow<'_, str> {
+        outputs::file_name(&self.path)
     }
-}
-
-/// The last part of a path, for the screen.
-pub fn file_name(path: &Path) -> String {
-    path.file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -238,23 +231,14 @@ impl MicChoice {
 }
 
 pub struct NamingRow {
-    pub raw: String,
-    pub default_name: String,
-    pub share: Option<f64>,
-    pub clip: Option<PathBuf>,
+    pub speaker: Speaker,
     pub edit: TextEdit,
 }
 
 pub struct NamingState {
     pub rows: Vec<NamingRow>,
-    pub reply: Option<SyncSender<NamingReply>>,
-}
-
-#[derive(Debug)]
-pub enum NamingReply {
-    Save(HashMap<String, String>),
-    Skip,
-    Cancel,
+    /// Takes the name for each speaker id. Dropping it stops the job.
+    pub reply: SyncSender<HashMap<String, String>>,
 }
 
 #[derive(Debug)]
@@ -270,7 +254,7 @@ pub enum Event {
     RecordDone(workers::RecordEnd),
     Live(LiveEvent),
     LiveOverflow,
-    AskNames(SpeakerPreview, SyncSender<NamingReply>),
+    AskNames(Vec<Speaker>, SyncSender<HashMap<String, String>>),
     FindDone { end: workers::FindEnd, took: f64 },
     Cards(Vec<Card>),
     Preparing { stage: String, progress: f32 },
@@ -559,7 +543,7 @@ impl AppState {
             }
             // Stop came first: dropping `reply` tells the worker.
             Event::AskNames(_, reply) if self.stopping() => drop(reply),
-            Event::AskNames(preview, reply) => self.show_naming(preview, reply),
+            Event::AskNames(speakers, reply) => self.show_naming(speakers, reply),
             Event::FindDone { end, took } => self.finish_find(end, took),
             Event::Cards(cards) => self.cards = Some(cards),
         }

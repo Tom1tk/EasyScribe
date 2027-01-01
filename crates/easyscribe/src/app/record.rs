@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::SyncSender;
 
-use easyscribe_core::diarizer::SpeakerPreview;
+use easyscribe_core::diarizer::Speaker;
 use easyscribe_core::{PauseToken, mic, outputs};
 use rune::TextEdit;
 
@@ -121,7 +121,7 @@ impl AppState {
             dest_dir: self.effective_recordings_dir(),
             pause,
         };
-        workers::spawn_recording(self.paths.clone(), request, stop, self.outbox());
+        workers::spawn_recording(self.paths.clone(), request, stop, &self.outbox());
         self.wake();
     }
 
@@ -156,38 +156,27 @@ impl AppState {
             self.last_segments.clone(),
             output,
             cancel,
-            self.outbox(),
+            &self.outbox(),
         );
         self.wake();
     }
 
-    pub(super) fn show_naming(&mut self, preview: SpeakerPreview, reply: SyncSender<NamingReply>) {
-        let mut raw_keys: Vec<String> = preview.speaker_map.keys().cloned().collect();
-        raw_keys.sort();
-        let rows = raw_keys
+    pub(super) fn show_naming(
+        &mut self,
+        speakers: Vec<Speaker>,
+        reply: SyncSender<HashMap<String, String>>,
+    ) {
+        let mut rows: Vec<NamingRow> = speakers
             .into_iter()
-            .enumerate()
-            .map(|(index, raw)| {
-                let default_name = preview
-                    .speaker_map
-                    .get(&raw)
-                    .cloned()
-                    .unwrap_or_else(|| raw.clone());
-                let mut edit = TextEdit::new("");
-                edit.focused = index == 0;
-                NamingRow {
-                    share: preview.shares.get(&raw).copied(),
-                    clip: preview.clips.get(&raw).cloned(),
-                    edit,
-                    raw,
-                    default_name,
-                }
+            .map(|speaker| NamingRow {
+                speaker,
+                edit: TextEdit::new(""),
             })
             .collect();
-        self.naming = Some(NamingState {
-            rows,
-            reply: Some(reply),
-        });
+        if let Some(first) = rows.first_mut() {
+            first.edit.focused = true;
+        }
+        self.naming = Some(NamingState { rows, reply });
         self.changed_at = Instant::now();
         self.log_open = false;
         if let Some(activity) = &mut self.activity {
@@ -195,46 +184,34 @@ impl AppState {
         }
     }
 
+    /// Use the typed names. An empty box keeps "Speaker 1" and so on.
     pub fn save_naming(&mut self) {
-        self.changed_at = Instant::now();
-        crate::platform::stop_playback();
-        let Some(mut naming) = self.naming.take() else {
-            return;
-        };
-        let mut map = HashMap::new();
-        for row in &naming.rows {
-            let typed = row.edit.text.trim();
-            map.insert(
-                row.raw.clone(),
-                if typed.is_empty() {
-                    row.default_name.clone()
-                } else {
-                    typed.to_owned()
-                },
-            );
-        }
-        if let Some(reply) = naming.reply.take() {
-            let _ = reply.send(NamingReply::Save(map));
-        }
+        self.answer_naming(|row| match row.edit.text.trim() {
+            "" => row.speaker.name.clone(),
+            typed => typed.to_owned(),
+        });
     }
 
     pub fn skip_naming(&mut self) {
+        self.answer_naming(|row| row.speaker.name.clone());
+    }
+
+    fn answer_naming(&mut self, name: impl Fn(&NamingRow) -> String) {
         self.changed_at = Instant::now();
         crate::platform::stop_playback();
-        if let Some(mut naming) = self.naming.take()
-            && let Some(reply) = naming.reply.take()
-        {
-            let _ = reply.send(NamingReply::Skip);
+        if let Some(naming) = self.naming.take() {
+            let names = naming
+                .rows
+                .iter()
+                .map(|row| (row.speaker.id.clone(), name(row)));
+            // This fails only when the worker has ended: nobody is left to tell.
+            let _ = naming.reply.send(names.collect());
         }
     }
 
     pub fn cancel_naming(&mut self) {
         crate::platform::stop_playback();
-        if let Some(mut naming) = self.naming.take()
-            && let Some(reply) = naming.reply.take()
-        {
-            let _ = reply.send(NamingReply::Cancel);
-        }
+        self.naming = None;
     }
 
     pub fn play_clip(&self, clip: Option<&PathBuf>) {

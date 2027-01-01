@@ -1,12 +1,11 @@
 //! File transcription: speech model, speakers, transcript writing.
 
 use std::collections::HashMap;
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::audio::wav_duration;
-use crate::diarizer::{SpeakerNaming, SpeakerPreview, diarize_in_child, save_measured_speed};
+use crate::diarizer::{Speaker, SpeakerNaming, diarize_in_child, save_measured_speed};
 use crate::ffmpeg::fmt_duration;
 use crate::model::{Segment, Status, Turn};
 use crate::outputs::file_name;
@@ -17,37 +16,49 @@ use crate::transcript::{
 };
 use crate::{Error, Paths, Reporter, Result, openasr};
 
-/// Seconds covered by the raw transcript lines (used by the time estimate).
-pub use crate::transcript::speech_seconds as transcript_speech_seconds;
-
+/// One media file to transcribe.
 #[derive(Debug, Clone)]
-pub struct TranscribeRequest<'a> {
-    pub audio_path: &'a Path,
-    pub output_path: &'a Path,
-    pub add_timestamps: bool,
-    pub diarize: bool,
+pub struct TranscribeRequest {
+    pub input: PathBuf,
+    pub output: PathBuf,
+    pub timestamps: bool,
+    pub find_speakers: bool,
 }
 
-/// Transcribe `audio_path` into `output_path`; returns the timed lines.
-pub fn transcribe(
+/// Transcribe a media file through a temporary WAV, which is always removed.
+/// Returns the timed lines.
+pub fn transcribe_media(
     paths: &Paths,
-    request: &TranscribeRequest<'_>,
+    request: &TranscribeRequest,
     cancel: &CancelToken,
-    reporter: &Arc<dyn Reporter>,
+    reporter: &dyn Reporter,
+    naming: Option<&dyn SpeakerNaming>,
+) -> Result<Vec<Segment>> {
+    reporter.status(Status::ExtractingAudio);
+    reporter.progress(0.0);
+    let temp = crate::ffmpeg::extract_audio(paths, &request.input, cancel, reporter)?;
+    let result = transcribe(paths, &temp, request, cancel, reporter, naming);
+    let _ = std::fs::remove_file(&temp);
+    result
+}
+
+fn transcribe(
+    paths: &Paths,
+    audio_path: &Path,
+    request: &TranscribeRequest,
+    cancel: &CancelToken,
+    reporter: &dyn Reporter,
     naming: Option<&dyn SpeakerNaming>,
 ) -> Result<Vec<Segment>> {
     cancel.check()?;
     reporter.status(Status::Transcribing);
     log::info!(
         "Transcribing: {} → {}",
-        request.audio_path.display(),
-        request.output_path.display()
+        audio_path.display(),
+        request.output.display()
     );
-    reporter.log(&format!(
-        "[Transcribe] Starting: {}",
-        file_name(request.audio_path)
-    ));
-    let duration = wav_duration(request.audio_path)
+    reporter.log(&format!("[Transcribe] Starting: {}", file_name(audio_path)));
+    let duration = wav_duration(audio_path)
         .map_err(|e| Error::Transcription(format!("Could not load audio: {e}")))?;
     reporter.log(&format!(
         "[Transcribe] Audio duration: {}",
@@ -57,10 +68,10 @@ pub fn transcribe(
     let started = Instant::now();
     reporter.log(&format!(
         "[Transcribe] timestamps: {}, speakers: {}",
-        on_off(request.add_timestamps),
-        on_off(request.diarize)
+        on_off(request.timestamps),
+        on_off(request.find_speakers)
     ));
-    let raw_segments = openasr::transcribe_file(paths, request.audio_path, cancel, reporter)?;
+    let raw_segments = openasr::transcribe_file(paths, audio_path, cancel, reporter)?;
     for segment in &raw_segments {
         reporter.log(&segment.text);
     }
@@ -77,12 +88,12 @@ pub fn transcribe(
     ));
 
     let mut labelled = None;
-    if request.diarize && !raw_segments.is_empty() {
+    if request.find_speakers && !raw_segments.is_empty() {
         match speaker_transcript(
             paths,
-            request.audio_path,
+            audio_path,
             &raw_segments,
-            request.add_timestamps,
+            request.timestamps,
             cancel,
             reporter,
             naming,
@@ -98,43 +109,16 @@ pub fn transcribe(
         }
     }
     let text =
-        labelled.unwrap_or_else(|| build_plain_transcript(&raw_segments, request.add_timestamps));
+        labelled.unwrap_or_else(|| build_plain_transcript(&raw_segments, request.timestamps));
 
-    save(request.output_path, &text, reporter.as_ref())?;
-    let size_kb = std::fs::metadata(request.output_path).map_or(0, |m| m.len().div_ceil(1024));
+    save(&request.output, &text, reporter)?;
+    let size_kb = std::fs::metadata(&request.output).map_or(0, |m| m.len().div_ceil(1024));
     reporter.log(&format!(
         "[Done] Saved: {}  ({} KB)",
-        request.output_path.display(),
+        request.output.display(),
         size_kb
     ));
     Ok(raw_segments)
-}
-
-/// Extract `input`'s audio to a temporary WAV, transcribe it into `output`,
-/// and always remove the temporary file. The agent server uses this; the
-/// window's batch worker runs the same steps inline so it can report each
-/// file's state.
-pub fn transcribe_media(
-    paths: &Paths,
-    input: &Path,
-    output: &Path,
-    add_timestamps: bool,
-    diarize: bool,
-    cancel: &CancelToken,
-    reporter: &Arc<dyn Reporter>,
-) -> Result<Vec<Segment>> {
-    reporter.status(Status::ExtractingAudio);
-    reporter.progress(0.0);
-    let temp = crate::ffmpeg::extract_audio(paths, input, cancel, reporter.as_ref())?;
-    let request = TranscribeRequest {
-        audio_path: &temp,
-        output_path: output,
-        add_timestamps,
-        diarize,
-    };
-    let result = transcribe(paths, &request, cancel, reporter, None);
-    let _ = std::fs::remove_file(&temp);
-    result
 }
 
 /// Add speakers to an existing transcript and write it to `output_path`.
@@ -144,7 +128,7 @@ pub fn add_speakers_to_file(
     raw_segments: &[Segment],
     output_path: &Path,
     cancel: &CancelToken,
-    reporter: &Arc<dyn Reporter>,
+    reporter: &dyn Reporter,
     naming: Option<&dyn SpeakerNaming>,
 ) -> Result<()> {
     if raw_segments.is_empty() {
@@ -161,7 +145,7 @@ pub fn add_speakers_to_file(
         reporter,
         naming,
     )?;
-    save(output_path, &text, reporter.as_ref())?;
+    save(output_path, &text, reporter)?;
     reporter.log(&format!("[Done] Saved: {}", output_path.display()));
     Ok(())
 }
@@ -174,11 +158,11 @@ fn speaker_transcript(
     raw_segments: &[Segment],
     add_timestamps: bool,
     cancel: &CancelToken,
-    reporter: &Arc<dyn Reporter>,
+    reporter: &dyn Reporter,
     naming: Option<&dyn SpeakerNaming>,
 ) -> Result<String> {
     reporter.status(Status::IdentifyingSpeakers);
-    let (turns, compute_seconds) = diarize_in_child(paths, audio_path, cancel, reporter.clone())?;
+    let (turns, compute_seconds) = diarize_in_child(paths, audio_path, cancel, reporter)?;
     // An empty result is a valid "one unnamed speaker" case:
     // assign_speakers falls back to SPEAKER_00 and the labelled
     // transcript is still written. Do not fail Find Speakers here.
@@ -216,31 +200,33 @@ fn ask_for_names(
     cancel: &CancelToken,
     naming: &dyn SpeakerNaming,
 ) -> Result<HashMap<String, String>> {
-    let mut shares = HashMap::new();
-    for turn in turns {
-        *shares.entry(turn.speaker.clone()).or_insert(0.0) += (turn.end - turn.start).max(0.0);
-    }
-    let total = shares.values().sum::<f64>().max(f64::MIN_POSITIVE);
-    shares.values_mut().for_each(|share| *share /= total);
-    let clips: HashMap<_, _> = names
-        .keys()
-        .filter_map(|speaker| {
-            let clip = paths.temp_dir.join(format!("spk_clip_{speaker}.wav"));
-            extract_speaker_clip(audio_path, turns, speaker, &clip, 5.0)
-                .then(|| (speaker.clone(), clip))
+    let talking = |turn: &Turn| (turn.end - turn.start).max(0.0);
+    let total = turns
+        .iter()
+        .map(talking)
+        .sum::<f64>()
+        .max(f64::MIN_POSITIVE);
+    let mut speakers: Vec<Speaker> = names
+        .into_iter()
+        .map(|(id, name)| {
+            let clip = paths.temp_dir.join(format!("spk_clip_{id}.wav"));
+            let share = turns.iter().filter(|turn| turn.speaker == id).map(talking);
+            Speaker {
+                share: share.sum::<f64>() / total,
+                clip: extract_speaker_clip(audio_path, turns, &id, &clip, 5.0).then_some(clip),
+                id,
+                name,
+            }
         })
         .collect();
-    let mut preview = SpeakerPreview {
-        speaker_map: names,
-        clips: clips.clone(),
-        shares,
-    };
-    let result = naming.ask(&mut preview);
-    for clip in clips.values() {
+    speakers.sort_by(|a, b| a.id.cmp(&b.id));
+    let clips: Vec<PathBuf> = speakers.iter().filter_map(|s| s.clip.clone()).collect();
+    let result = naming.ask(speakers);
+    for clip in clips {
         let _ = std::fs::remove_file(clip);
     }
     cancel.check()?;
-    result.map(|()| preview.speaker_map)
+    result
 }
 
 fn save(output_path: &Path, text: &str, reporter: &dyn Reporter) -> Result<()> {

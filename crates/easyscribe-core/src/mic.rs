@@ -325,11 +325,7 @@ impl MicRecorder {
 
     /// Stop capture and convert the PCM to WAV. `dest_dir` is tried first;
     /// on failure the WAV is written next to the raw file.
-    pub fn stop(
-        &mut self,
-        convert_to_wav: bool,
-        dest_dir: Option<&Path>,
-    ) -> Result<Option<PathBuf>> {
+    pub fn stop(&mut self, dest_dir: Option<&Path>) -> Result<Option<PathBuf>> {
         let Some(session) = self.0.take() else {
             return Ok(None);
         };
@@ -345,9 +341,6 @@ impl MicRecorder {
             log::warn!(
                 "PCM writer queue was full for {drops} audio block(s); the recording may have small gaps"
             );
-        }
-        if !convert_to_wav {
-            return Ok(None);
         }
         let written = session.meters.samples_written.load(Ordering::SeqCst);
         session.raw.save(writer, written, dest_dir)

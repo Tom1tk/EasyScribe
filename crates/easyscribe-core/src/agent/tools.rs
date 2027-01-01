@@ -5,9 +5,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
 
-use super::jobs::{JobSpec, free_output_path};
+use super::jobs::free_output_path;
 use super::{Context, Runtime, add};
 use crate::outputs;
+use crate::transcriber::TranscribeRequest;
 
 pub(crate) const STILL_PREPARING: &str = "EasyScribe is still getting ready (a first start unpacks its program files, which can take a minute). Try again shortly.";
 pub(crate) const ACCESS_OFF: &str = "Agent access is turned off. Ask the user to open EasyScribe, select Settings, and turn on 'Let AI agents use EasyScribe'.";
@@ -284,7 +285,7 @@ fn transcribe_file(runtime: &Runtime, args: &Args) -> ToolResult {
     }
     let planned = outputs::transcript_output(&input, folder.as_deref());
     let output = free_output_path(planned, &runtime.queue.planned_outputs());
-    let mut job = runtime.queue.submit(JobSpec {
+    let mut job = runtime.queue.submit(TranscribeRequest {
         input,
         output,
         timestamps,

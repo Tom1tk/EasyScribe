@@ -108,19 +108,20 @@ fn mode_switch_is_blocked_while_running() {
     assert_eq!(state.mode, Mode::Record);
 }
 
+fn speaker(number: usize) -> Speaker {
+    Speaker {
+        id: format!("SPEAKER_{number:02}"),
+        name: format!("Speaker {number}"),
+        clip: None,
+        share: 0.5,
+    }
+}
+
 #[test]
 fn naming_panel_focuses_the_first_speaker() {
     let mut state = test_state();
-    let mut speaker_map = HashMap::new();
-    speaker_map.insert("SPEAKER_00".to_owned(), "Speaker 1".to_owned());
-    speaker_map.insert("SPEAKER_01".to_owned(), "Speaker 2".to_owned());
-    let preview = SpeakerPreview {
-        speaker_map,
-        clips: HashMap::new(),
-        shares: HashMap::new(),
-    };
-    let (tx, _rx) = std::sync::mpsc::sync_channel(1);
-    state.show_naming(preview, tx);
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    state.show_naming(vec![speaker(1), speaker(2)], tx);
     let naming = state.naming.as_ref().expect("naming panel");
     assert!(naming.rows[0].edit.focused);
     assert!(!naming.rows[1].edit.focused);
@@ -128,8 +129,15 @@ fn naming_panel_focuses_the_first_speaker() {
     // Stop takes the place of "Save with names": a double click must not hit it.
     state.changed_at = Instant::now() - SETTLE;
     assert!(state.settled());
+    state.naming.as_mut().unwrap().rows[0].edit.text = " Ann ".into();
     state.save_naming();
     assert!(!state.settled());
+    // A typed name is used; an empty box keeps the number.
+    let names = HashMap::from([
+        ("SPEAKER_01".into(), "Ann".into()),
+        ("SPEAKER_02".into(), "Speaker 2".into()),
+    ]);
+    assert_eq!(rx.recv(), Ok(names));
 }
 
 #[test]
@@ -264,7 +272,7 @@ fn stopped_and_fatal_jobs_have_their_own_outcome() {
 #[test]
 fn starting_over_or_changing_tab_drops_finished_files_only() {
     for leave in [AppState::start_over, |s: &mut AppState| {
-        s.switch_mode(Mode::Record)
+        s.switch_mode(Mode::Record);
     }] {
         let mut state = running_job(&["a.wav", "b.wav"]);
         save(&mut state, 0, "a.txt".into());
@@ -281,12 +289,8 @@ fn starting_over_or_changing_tab_drops_finished_files_only() {
 fn speaker_names_close_the_log() {
     let mut state = running_job(&["a.wav"]);
     state.log_open = true;
-    let preview = SpeakerPreview {
-        speaker_map: HashMap::from([("SPEAKER_00".into(), "Speaker 1".into())]),
-        clips: HashMap::new(),
-        shares: HashMap::new(),
-    };
-    state.apply(Event::AskNames(preview, std::sync::mpsc::sync_channel(1).0));
+    let (reply, _answer) = std::sync::mpsc::sync_channel(1);
+    state.apply(Event::AskNames(vec![speaker(1)], reply));
     assert_eq!(state.phase(), Phase::Naming);
     assert!(!state.log_open);
 }
@@ -297,13 +301,8 @@ fn a_question_for_names_after_stop_is_dropped() {
     let stop = CancelToken::new();
     stop.cancel();
     state.cancel = Some(stop);
-    let preview = SpeakerPreview {
-        speaker_map: HashMap::new(),
-        clips: HashMap::new(),
-        shares: HashMap::new(),
-    };
     let (reply, answer) = std::sync::mpsc::sync_channel(1);
-    state.apply(Event::AskNames(preview, reply));
+    state.apply(Event::AskNames(vec![speaker(1)], reply));
     assert!(state.naming.is_none());
     assert!(answer.recv().is_err());
 }
@@ -327,8 +326,8 @@ fn rename_commits_all_targets_and_reports_success() {
     std::fs::write(&transcript, "text").unwrap();
     state.mode = Mode::Record;
     state.job = Job::Record;
-    state.last_recording = Some(audio.clone());
-    state.last_transcript = Some(transcript.clone());
+    state.last_recording = Some(audio);
+    state.last_transcript = Some(transcript);
     state.prepare_rename();
     assert!(state.rename_visible());
     state.rename_edit.text = "Team meeting".into();
@@ -379,9 +378,11 @@ fn log_lines_start_with_the_time() {
     }
     let lines: Vec<String> = rx
         .try_iter()
-        .filter_map(|event| match event {
-            Event::Log(line) => Some(line),
-            _ => None,
+        .map(|event| {
+            let Event::Log(line) = event else {
+                panic!("expected a log line");
+            };
+            line
         })
         .collect();
     let (time, words) = lines[0].split_once("  ").unwrap();

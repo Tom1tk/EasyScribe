@@ -195,7 +195,7 @@ fn real_microphone_pauses_resumes_and_starts_again() {
     assert_eq!(recorder.recorded_seconds(), paused_at);
     pause.resume();
     wait(2000);
-    let first = recorder.stop(true, None).unwrap().unwrap();
+    let first = recorder.stop(None).unwrap().unwrap();
     let seconds = |path: &Path| hound::WavReader::open(path).unwrap().duration() as f64 / 16_000.0;
     assert!((3.0..4.6).contains(&seconds(&first)), "{}", seconds(&first));
 
@@ -204,7 +204,7 @@ fn real_microphone_pauses_resumes_and_starts_again() {
         .unwrap();
     assert!(recorder.vad_queue().is_none());
     wait(1000);
-    let second = recorder.stop(true, None).unwrap().unwrap();
+    let second = recorder.stop(None).unwrap().unwrap();
     assert!(
         (0.5..1.4).contains(&seconds(&second)),
         "{}",

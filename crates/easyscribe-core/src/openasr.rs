@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -103,7 +103,7 @@ pub fn warm_up(paths: Paths) {
 }
 
 /// A second start during the warm-up would compile everything again.
-fn wait_for_warm_up(cancel: &CancelToken, reporter: &Arc<dyn Reporter>) -> Result<()> {
+fn wait_for_warm_up(cancel: &CancelToken, reporter: &dyn Reporter) -> Result<()> {
     if WARMING_UP.load(Ordering::Relaxed) {
         reporter.log("[Transcribe] Preparing the graphics card. Only the first time takes long…");
     }
@@ -119,7 +119,7 @@ pub fn transcribe_file(
     paths: &Paths,
     audio_path: &Path,
     cancel: &CancelToken,
-    reporter: &Arc<dyn Reporter>,
+    reporter: &dyn Reporter,
 ) -> Result<Vec<Segment>> {
     cancel.check()?;
     check_input(paths, audio_path)?;
@@ -432,7 +432,7 @@ fn choose_device(
     paths: &Paths,
     work: &Path,
     cancel: &CancelToken,
-    reporter: &Arc<dyn Reporter>,
+    reporter: &dyn Reporter,
 ) -> Result<Device> {
     match Settings::load(&paths.settings_file).load_speech_device() {
         SpeechDevice::Processor => return Ok(Device::Processor),
@@ -503,7 +503,7 @@ fn run(
     pieces: &[Piece],
     device: &Device,
     cancel: &CancelToken,
-    reporter: &Arc<dyn Reporter>,
+    reporter: &dyn Reporter,
 ) -> Result<()> {
     let out = work.join("out");
     let mut command = command(paths, work);
@@ -581,12 +581,12 @@ mod tests {
 
     #[test]
     fn a_job_waits_for_the_warm_up_and_stop_still_works() {
-        let reporter: Arc<dyn Reporter> = Arc::new(crate::report::SilentReporter);
+        let reporter = &crate::report::SilentReporter;
         WARMING_UP.store(true, Ordering::Relaxed);
         let stopped = CancelToken::default();
         stopped.cancel();
         assert!(matches!(
-            wait_for_warm_up(&stopped, &reporter),
+            wait_for_warm_up(&stopped, reporter),
             Err(Error::Cancelled)
         ));
         let warm_up = std::thread::spawn(|| {
@@ -594,7 +594,7 @@ mod tests {
             WARMING_UP.store(false, Ordering::Relaxed);
         });
         let started = Instant::now();
-        wait_for_warm_up(&CancelToken::default(), &reporter).unwrap();
+        wait_for_warm_up(&CancelToken::default(), reporter).unwrap();
         assert!(started.elapsed() >= Duration::from_millis(200));
         warm_up.join().unwrap();
     }

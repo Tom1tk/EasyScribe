@@ -14,13 +14,13 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-pub use jobs::{JobSpec, Pipeline};
+pub use jobs::Pipeline;
 pub use protocol::serve;
 pub use workspace::Workspace;
 
 use crate::Paths;
-use crate::report::{CancelToken, Reporter};
 use crate::settings::Settings;
+use crate::transcriber::transcribe_media;
 
 /// What the app hands the server once its program files are ready.
 pub struct Prepared {
@@ -35,20 +35,9 @@ pub struct Prepared {
 
 /// Runs the real extract → transcribe steps, the same as the window.
 pub fn media_pipeline(paths: Paths) -> Pipeline {
-    Arc::new(
-        move |spec: &JobSpec, cancel: &CancelToken, reporter: Arc<dyn Reporter>| {
-            crate::transcriber::transcribe_media(
-                &paths,
-                &spec.input,
-                &spec.output,
-                spec.timestamps,
-                spec.find_speakers,
-                cancel,
-                &reporter,
-            )
-            .map(|_| ())
-        },
-    )
+    Arc::new(move |spec, cancel, reporter| {
+        transcribe_media(&paths, spec, cancel, reporter, None).map(|_| ())
+    })
 }
 
 /// Everything the tools need once EasyScribe is ready. Fields drop in order:

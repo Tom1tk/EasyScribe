@@ -2,10 +2,9 @@
 //! `easyscribe --scene done --snap out.png` (needs the `snap` feature).
 //! Results are made by the same events a real job sends.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 
-use easyscribe_core::diarizer::SpeakerPreview;
+use easyscribe_core::diarizer::Speaker;
 use easyscribe_core::gpu::{Card, SpeechDevice};
 use easyscribe_core::{Segment, Status};
 
@@ -200,23 +199,24 @@ fn naming(s: &mut AppState) {
     work(s, Job::Files, Status::Transcribing);
     s.files[0].state = FileState::Working;
     s.apply(Event::Status(Status::NamingSpeakers));
-    let ids = ["SPEAKER_00", "SPEAKER_01", "SPEAKER_02"];
-    let preview = SpeakerPreview {
-        speaker_map: (1..)
-            .zip(ids)
-            .map(|(n, id)| (id.into(), format!("Speaker {n}")))
-            .collect(),
-        shares: ids
-            .map(String::from)
-            .into_iter()
-            .zip([0.42, 0.31, 0.27])
-            .collect(),
-        clips: HashMap::from([
-            (ids[0].into(), at("clip0.wav")),
-            (ids[1].into(), at("clip1.wav")),
-        ]),
-    };
-    s.apply(Event::AskNames(preview, std::sync::mpsc::sync_channel(1).0));
+    let voices = [
+        (0.42, Some("clip0.wav")),
+        (0.31, Some("clip1.wav")),
+        (0.27, None),
+    ];
+    let speakers = (1..)
+        .zip(voices)
+        .map(|(number, (share, clip))| Speaker {
+            id: format!("SPEAKER_{number:02}"),
+            name: format!("Speaker {number}"),
+            clip: clip.map(at),
+            share,
+        })
+        .collect();
+    s.apply(Event::AskNames(
+        speakers,
+        std::sync::mpsc::sync_channel(1).0,
+    ));
 }
 
 fn naming_log(s: &mut AppState) {

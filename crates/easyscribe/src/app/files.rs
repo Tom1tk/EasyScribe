@@ -134,7 +134,7 @@ impl AppState {
             }
         }
         let cancel = self.begin(job, Status::ExtractingAudio);
-        workers::spawn_batch(self.paths.clone(), request, cancel, self.outbox());
+        workers::spawn_batch(self.paths.clone(), request, cancel, &self.outbox());
         self.wake();
     }
 
