@@ -13,7 +13,7 @@ use crate::app::{
     Activity, AppState, Event, FileEntry, FileState, FindCard, Job, Mode, PreparingState,
     RecordMode, SettingsTab, UiState,
 };
-use crate::workers::{BatchDone, FindDone, RecordDone};
+use crate::workers::{BatchDone, BatchEnd, FindEnd, RecordEnd};
 
 type Scene = (&'static str, fn(&mut AppState));
 
@@ -86,7 +86,7 @@ fn save(s: &mut AppState, index: usize) {
     s.apply(Event::FileSaved { input, output });
 }
 
-fn finish(s: &mut AppState, cancelled: bool, fatal: Option<&str>) {
+fn finish(s: &mut AppState, end: BatchEnd) {
     let paths = |state| {
         let files = s.files.iter().filter(move |f| f.state == state);
         files.map(|f| f.path.clone()).collect()
@@ -94,9 +94,8 @@ fn finish(s: &mut AppState, cancelled: bool, fatal: Option<&str>) {
     let done = BatchDone {
         saved: paths(FileState::Done),
         failed: paths(FileState::Failed),
-        cancelled,
-        fatal: fatal.map(str::to_owned),
         recording_segments: None,
+        end,
     };
     s.apply(Event::BatchDone(done));
 }
@@ -149,7 +148,7 @@ fn done(s: &mut AppState) {
     add(s, 1);
     work(s, Job::Files, Status::Transcribing);
     save(s, 0);
-    finish(s, false, None);
+    finish(s, BatchEnd::Finished);
     show_rename(
         s,
         "Team meeting 2026-09-14",
@@ -161,7 +160,7 @@ fn done_many(s: &mut AppState) {
     add(s, 3);
     work(s, Job::Files, Status::Transcribing);
     (0..3).for_each(|i| save(s, i));
-    finish(s, false, None);
+    finish(s, BatchEnd::Finished);
 }
 
 fn partial(s: &mut AppState) {
@@ -169,7 +168,7 @@ fn partial(s: &mut AppState) {
     work(s, Job::Files, Status::Transcribing);
     save(s, 0);
     s.files[1].state = FileState::Failed;
-    finish(s, false, None);
+    finish(s, BatchEnd::Finished);
 }
 
 fn stopped(s: &mut AppState) {
@@ -178,20 +177,23 @@ fn stopped(s: &mut AppState) {
     save(s, 0);
     s.files[1].state = FileState::Stopped;
     s.files[2].state = FileState::Stopped;
-    finish(s, true, None);
+    finish(s, BatchEnd::Stopped);
 }
 
 fn error(s: &mut AppState) {
     add(s, 1);
     work(s, Job::Files, Status::Transcribing);
     s.files[0].state = FileState::Failed;
-    finish(s, false, None);
+    finish(s, BatchEnd::Finished);
 }
 
 fn fatal(s: &mut AppState) {
     add(s, 1);
     work(s, Job::Files, Status::Transcribing);
-    finish(s, false, Some("The speech engine was not found."));
+    finish(
+        s,
+        BatchEnd::Fatal("The speech engine was not found.".into()),
+    );
 }
 
 fn naming(s: &mut AppState) {
@@ -270,13 +272,10 @@ fn saving(s: &mut AppState) {
 
 fn live_done(s: &mut AppState) {
     live(s);
-    s.apply(Event::RecordDone(RecordDone {
-        audio: Some(at("recording_20261021_143207.wav")),
+    s.apply(Event::RecordDone(RecordEnd::Saved {
+        audio: at("recording_20261021_143207.wav"),
         transcript: Some(at("recording_20261021_143207.txt")),
-        error: None,
-        mic_error: false,
-        model_error: false,
-        cancelled: false,
+        transcript_error: None,
     }));
     show_rename(
         s,
@@ -293,9 +292,8 @@ fn find(s: &mut AppState) {
     s.apply(Event::BatchDone(BatchDone {
         saved: vec![at("recording_20261021_143207.txt")],
         failed: Vec::new(),
-        cancelled: false,
-        fatal: None,
         recording_segments: None,
+        end: BatchEnd::Finished,
     }));
     s.find_card = Some(FindCard {
         estimate: "About 6 minutes".into(),
@@ -317,12 +315,10 @@ fn finding(s: &mut AppState) {
 
 fn find_failed(s: &mut AppState) {
     finding(s);
-    s.apply(Event::FindDone(FindDone {
-        output: None,
-        cancelled: false,
-        error: Some("No speech was found.".into()),
+    s.apply(Event::FindDone {
+        end: FindEnd::Failed("No speech was found.".into()),
         took: 12.0,
-    }));
+    });
 }
 
 fn sample_log(s: &mut AppState) {

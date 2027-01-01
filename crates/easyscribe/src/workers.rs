@@ -39,9 +39,16 @@ pub struct BatchRequest {
 pub struct BatchDone {
     pub saved: Vec<PathBuf>,
     pub failed: Vec<PathBuf>,
-    pub cancelled: bool,
-    pub fatal: Option<String>,
     pub recording_segments: Option<Vec<Segment>>,
+    pub end: BatchEnd,
+}
+
+#[derive(Debug)]
+pub enum BatchEnd {
+    Finished,
+    Stopped,
+    /// A program file is missing; the remaining files were not tried.
+    Fatal(String),
 }
 
 #[derive(Clone, Debug)]
@@ -53,22 +60,24 @@ pub struct RecordRequest {
 }
 
 #[derive(Debug)]
-pub struct RecordDone {
-    pub audio: Option<PathBuf>,
-    pub transcript: Option<PathBuf>,
-    pub error: Option<String>,
-    pub mic_error: bool,
-    pub model_error: bool,
-    /// Stop was pressed before the microphone opened; nothing was captured.
-    pub cancelled: bool,
+pub enum RecordEnd {
+    Saved {
+        audio: PathBuf,
+        transcript: Option<PathBuf>,
+        transcript_error: Option<String>,
+    },
+    /// Stop was pressed before anything was captured.
+    Cancelled,
+    Failed {
+        error: String,
+    },
 }
 
 #[derive(Debug)]
-pub struct FindDone {
-    pub output: Option<PathBuf>,
-    pub cancelled: bool,
-    pub error: Option<String>,
-    pub took: f64,
+pub enum FindEnd {
+    Saved(PathBuf),
+    Cancelled,
+    Failed(String),
 }
 
 /// Run `work` on a named thread and send the event it ends with. `failed`
@@ -98,9 +107,8 @@ pub fn spawn_batch(paths: Paths, request: BatchRequest, cancel: CancelToken, out
             Event::BatchDone(BatchDone {
                 saved: Vec::new(),
                 failed: files,
-                cancelled: false,
-                fatal: Some(format!("Could not start transcription: {error}")),
                 recording_segments: None,
+                end: BatchEnd::Fatal(format!("Could not start transcription: {error}")),
             })
         },
         move || Event::BatchDone(batch(&paths, request, &cancel, &reports)),
@@ -112,9 +120,8 @@ fn batch(paths: &Paths, request: BatchRequest, cancel: &CancelToken, outbox: &Ou
     let total = request.files.len();
     let mut saved = Vec::new();
     let mut failed = Vec::new();
-    let mut cancelled = false;
-    let mut fatal: Option<String> = None;
     let mut recording_segments = None;
+    let mut end = BatchEnd::Finished;
     // Two inputs with the same stem (interview.mp3 and interview.wav,
     // or same-named files from different folders) must not overwrite
     // each other's transcript.
@@ -122,7 +129,7 @@ fn batch(paths: &Paths, request: BatchRequest, cancel: &CancelToken, outbox: &Ou
 
     for (index, input) in request.files.iter().enumerate() {
         if cancel.is_cancelled() {
-            cancelled = true;
+            end = BatchEnd::Stopped;
             break;
         }
         outbox.send(Event::FileState(input.clone(), FileState::Working));
@@ -142,14 +149,14 @@ fn batch(paths: &Paths, request: BatchRequest, cancel: &CancelToken, outbox: &Ou
             Err(Error::Cancelled) => {
                 reporter.log("[Cancelled] Operation stopped by user");
                 outbox.send(Event::FileState(input.clone(), FileState::Stopped));
-                cancelled = true;
+                end = BatchEnd::Stopped;
                 break;
             }
             Err(error @ (Error::FfmpegNotFound(_) | Error::ModelNotFound(_))) => {
                 reporter.log(&format!("[Fatal] {error}"));
                 outbox.send(Event::FileState(input.clone(), FileState::Failed));
                 failed.push(input.clone());
-                fatal = Some(error.to_string());
+                end = BatchEnd::Fatal(error.to_string());
                 break;
             }
             Err(error) => {
@@ -192,14 +199,14 @@ fn batch(paths: &Paths, request: BatchRequest, cancel: &CancelToken, outbox: &Ou
             Err(Error::Cancelled) => {
                 reporter.log("[Cancelled] Operation stopped by user");
                 outbox.send(Event::FileState(input.clone(), FileState::Stopped));
-                cancelled = true;
+                end = BatchEnd::Stopped;
                 break;
             }
             Err(error @ (Error::FfmpegNotFound(_) | Error::ModelNotFound(_))) => {
                 reporter.log(&format!("[Fatal] {error}"));
                 outbox.send(Event::FileState(input.clone(), FileState::Failed));
                 failed.push(input.clone());
-                fatal = Some(error.to_string());
+                end = BatchEnd::Fatal(error.to_string());
                 break;
             }
             Err(
@@ -224,7 +231,7 @@ fn batch(paths: &Paths, request: BatchRequest, cancel: &CancelToken, outbox: &Ou
             }
         }
     }
-    if !failed.is_empty() && !cancelled && fatal.is_none() && failed.len() < total {
+    if !failed.is_empty() && matches!(end, BatchEnd::Finished) && failed.len() < total {
         reporter.log("");
         reporter.log(&format!(
             "[Summary] Completed with {} error(s) out of {total} file(s)",
@@ -234,9 +241,8 @@ fn batch(paths: &Paths, request: BatchRequest, cancel: &CancelToken, outbox: &Ou
     BatchDone {
         saved,
         failed,
-        cancelled,
-        fatal,
         recording_segments,
+        end,
     }
 }
 
@@ -246,8 +252,9 @@ pub fn spawn_recording(paths: Paths, request: RecordRequest, stop: CancelToken, 
         "RecordingWorker",
         &outbox,
         |error| {
-            let error = format!("Could not start recording: {error}");
-            Event::RecordDone(failed_recording(error, false, false))
+            Event::RecordDone(RecordEnd::Failed {
+                error: format!("Could not start recording: {error}"),
+            })
         },
         move || Event::RecordDone(record(&paths, &request, &stop, &reports)),
     );
@@ -258,7 +265,7 @@ fn record(
     request: &RecordRequest,
     stop: &CancelToken,
     outbox: &Outbox,
-) -> RecordDone {
+) -> RecordEnd {
     let reporter: Arc<dyn Reporter> = Arc::new(outbox.clone());
     let mut recorder = MicRecorder::new();
     let live_mode = request.mode == RecordMode::Live;
@@ -268,13 +275,11 @@ fn record(
         match live::load_models(paths) {
             Ok(models) => live_models = Some(models),
             Err(error) => {
-                return failed_recording(
-                    format!(
+                return RecordEnd::Failed {
+                    error: format!(
                         "A program file is missing or damaged. Please download EasyScribe again.\n{error}"
                     ),
-                    false,
-                    true,
-                );
+                };
             }
         }
     }
@@ -283,7 +288,7 @@ fn record(
     // for a session that is already cancelled, and do not turn that
     // into a "recording was not saved" error.
     if stop.is_cancelled() {
-        return CANCELLED;
+        return RecordEnd::Cancelled;
     }
 
     if let Err(error) = recorder.start(
@@ -292,14 +297,12 @@ fn record(
         live_mode,
         request.pause.clone(),
     ) {
-        return failed_recording(
-            format!(
+        return RecordEnd::Failed {
+            error: format!(
                 "Could not record: {error}\nCheck that a microphone is connected, and that {}.",
                 MIC_PERMISSION
             ),
-            true,
-            false,
-        );
+        };
     }
     outbox.send(Event::RecordStarted);
     reporter.status(easyscribe_core::Status::Recording);
@@ -369,92 +372,50 @@ fn record(
         }
     }
     reporter.status(easyscribe_core::Status::SavingRecording);
-    let session_stem = recorder.session_stem();
-    let (wav, saved_dir) = match recorder.stop(true, Some(&request.dest_dir)) {
-        Ok(Some(wav)) => {
-            let folder = wav
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| request.dest_dir.clone());
-            (Some(wav), folder)
-        }
+    let wav = match recorder.stop(true, Some(&request.dest_dir)) {
+        Ok(Some(wav)) => wav,
         // Stopped before any samples were kept (for example paused at
         // 00:00). `stop` removed the empty pair; this is a cancel, not
         // a save failure.
-        Ok(None) => {
-            return CANCELLED;
-        }
+        Ok(None) => return RecordEnd::Cancelled,
         Err(error) => {
-            return failed_recording(
-                format!("Could not save the recording: {error}"),
-                false,
-                false,
-            );
+            return RecordEnd::Failed {
+                error: format!("Could not save the recording: {error}"),
+            };
         }
     };
-    if let Some(wav) = &wav {
-        if wav.parent() != Some(request.dest_dir.as_path()) {
-            reporter.log(&format!(
-                "[Warning] Could not save to {}. The recording is in {}",
-                request.dest_dir.display(),
-                wav.parent()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_default()
-            ));
-        }
-        reporter.log(&format!("[Done] Audio saved: {}", wav.display()));
+    if wav.parent() != Some(request.dest_dir.as_path()) {
+        reporter.log(&format!(
+            "[Warning] Could not save to {}. The recording is in {}",
+            request.dest_dir.display(),
+            wav.parent()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default()
+        ));
     }
+    reporter.log(&format!("[Done] Audio saved: {}", wav.display()));
     let mut transcript = None;
-    let mut error: Option<String> = None;
+    let mut transcript_error = None;
     if live_mode && !lines.is_empty() {
-        let target = match &wav {
-            Some(wav) => outputs::transcript_output(wav, None),
-            None => saved_dir.join(format!(
-                "{}.txt",
-                session_stem.as_deref().unwrap_or("recording")
-            )),
-        };
+        let target = outputs::transcript_output(&wav, None);
         let text = format!("{}\n", lines.join("\n"));
         match std::fs::write(&target, text) {
             Ok(()) => {
-                transcript = Some(target.clone());
                 reporter.log(&format!("[Done] Transcript saved: {}", target.display()));
+                transcript = Some(target);
             }
             Err(write_error) => {
-                error = Some(format!("Could not save the transcript: {write_error}"));
+                transcript_error = Some(format!("Could not save the transcript: {write_error}"));
                 reporter.log(&format!(
                     "[Error] Could not write transcript: {write_error}"
                 ));
             }
         }
     }
-    RecordDone {
+    RecordEnd::Saved {
         audio: wav,
         transcript,
-        error,
-        mic_error: false,
-        model_error: false,
-        cancelled: false,
-    }
-}
-
-const CANCELLED: RecordDone = RecordDone {
-    audio: None,
-    transcript: None,
-    error: None,
-    mic_error: false,
-    model_error: false,
-    cancelled: true,
-};
-
-fn failed_recording(error: String, mic_error: bool, model_error: bool) -> RecordDone {
-    RecordDone {
-        audio: None,
-        transcript: None,
-        error: Some(error),
-        mic_error,
-        model_error,
-        cancelled: false,
+        transcript_error,
     }
 }
 
@@ -470,18 +431,17 @@ pub fn spawn_find_speakers(
     spawn(
         "SpeakersWorker",
         &outbox,
-        |error| {
-            Event::FindDone(FindDone {
-                output: None,
-                cancelled: false,
-                error: Some(format!("Could not start finding speakers: {error}")),
-                took: 0.0,
-            })
+        |error| Event::FindDone {
+            end: FindEnd::Failed(format!("Could not start finding speakers: {error}")),
+            took: 0.0,
         },
         move || {
-            Event::FindDone(find_speakers(
-                &paths, &audio, &segments, output, &cancel, &reports,
-            ))
+            let started = Instant::now();
+            let end = find_speakers(&paths, &audio, &segments, output, &cancel, &reports);
+            Event::FindDone {
+                end,
+                took: started.elapsed().as_secs_f64(),
+            }
         },
     );
 }
@@ -493,9 +453,8 @@ fn find_speakers(
     output: PathBuf,
     cancel: &CancelToken,
     outbox: &Outbox,
-) -> FindDone {
+) -> FindEnd {
     let reporter: Arc<dyn Reporter> = Arc::new(outbox.clone());
-    let started = Instant::now();
     let result = transcriber::add_speakers_to_file(
         paths,
         audio,
@@ -505,31 +464,15 @@ fn find_speakers(
         &reporter,
         Some(outbox),
     );
-    let took = started.elapsed().as_secs_f64();
     match result {
-        Ok(()) => FindDone {
-            output: Some(output),
-            cancelled: false,
-            error: None,
-            took,
-        },
+        Ok(()) => FindEnd::Saved(output),
         Err(Error::Cancelled) => {
             reporter.log("[Cancelled] Operation stopped by user");
-            FindDone {
-                output: None,
-                cancelled: true,
-                error: None,
-                took,
-            }
+            FindEnd::Cancelled
         }
         Err(error) => {
             reporter.log(&format!("[Error] {error}"));
-            FindDone {
-                output: None,
-                cancelled: false,
-                error: Some(error.to_string()),
-                took,
-            }
+            FindEnd::Failed(error.to_string())
         }
     }
 }

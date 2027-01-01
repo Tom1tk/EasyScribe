@@ -281,11 +281,11 @@ pub enum Event {
     BatchDone(workers::BatchDone),
     RecordStarted,
     RecordTick { seconds: f64, level: f32 },
-    RecordDone(workers::RecordDone),
+    RecordDone(workers::RecordEnd),
     Live(LiveEvent),
     LiveOverflow,
     AskNames(SpeakerPreview, SyncSender<NamingReply>),
-    FindDone(workers::FindDone),
+    FindDone { end: workers::FindEnd, took: f64 },
     Cards(Vec<Card>),
     Preparing { stage: String, progress: f32 },
     Prepared(payload::Prepared),
@@ -560,7 +560,7 @@ impl AppState {
                 self.timer_seconds = seconds;
                 self.level = level;
             }
-            Event::RecordDone(done) => self.finish_recording(done),
+            Event::RecordDone(end) => self.finish_recording(end),
             Event::Live(LiveEvent::Open(words)) => self.live_open = words,
             Event::Live(LiveEvent::Text(text)) => {
                 self.live_open.clear();
@@ -572,7 +572,7 @@ impl AppState {
             // Stop came first: dropping `reply` tells the worker.
             Event::AskNames(_, reply) if self.stopping() => drop(reply),
             Event::AskNames(preview, reply) => self.show_naming(preview, reply),
-            Event::FindDone(done) => self.finish_find(done),
+            Event::FindDone { end, took } => self.finish_find(end, took),
             Event::Cards(cards) => self.cards = Some(cards),
         }
     }

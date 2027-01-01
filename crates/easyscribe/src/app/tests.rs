@@ -1,4 +1,5 @@
 use super::*;
+use crate::workers::BatchEnd;
 use easyscribe_core::Reporter as _;
 
 fn test_state() -> AppState {
@@ -62,14 +63,7 @@ fn finished_recording_clears_pause_state() {
     pause.pause();
     state.record_pause = Some(pause.clone());
     state.activity = Some(Activity::default());
-    state.finish_recording(workers::RecordDone {
-        audio: None,
-        transcript: None,
-        error: None,
-        mic_error: false,
-        model_error: false,
-        cancelled: true,
-    });
+    state.finish_recording(workers::RecordEnd::Cancelled);
     assert!(!state.record_paused);
     assert!(!state.record_capturing);
     assert!(state.record_pause.is_none());
@@ -83,14 +77,7 @@ fn cancelled_recording_before_capture_is_not_an_error() {
     state.cancel = Some(CancelToken::new());
     state.cancel.as_ref().unwrap().cancel();
     state.activity = Some(Activity::default());
-    state.finish_recording(workers::RecordDone {
-        audio: None,
-        transcript: None,
-        error: None,
-        mic_error: false,
-        model_error: false,
-        cancelled: true,
-    });
+    state.finish_recording(workers::RecordEnd::Cancelled);
     assert_eq!(state.ui, UiState::Idle);
     let activity = state.activity.expect("activity");
     assert_eq!(activity.title, "Recording cancelled");
@@ -205,13 +192,12 @@ fn save(state: &mut AppState, index: usize, output: PathBuf) {
     state.apply(Event::FileSaved { input, output });
 }
 
-fn finish(state: &mut AppState, cancelled: bool, fatal: Option<String>) {
+fn finish(state: &mut AppState, end: BatchEnd) {
     state.apply(Event::BatchDone(workers::BatchDone {
         saved: Vec::new(),
         failed: Vec::new(),
-        cancelled,
-        fatal,
         recording_segments: None,
+        end,
     }));
 }
 
@@ -223,7 +209,7 @@ fn files_result_offers_the_rename_row_for_one_transcript() {
     let mut state = running_job(&["Team meeting.m4a"]);
     assert_eq!(state.phase(), Phase::Working);
     save(&mut state, 0, transcript.clone());
-    finish(&mut state, false, None);
+    finish(&mut state, BatchEnd::Finished);
     assert_eq!(state.ui, UiState::Idle);
     assert_eq!(state.phase(), Phase::Finished(Outcome::Done));
     assert_eq!(state.activity.as_ref().unwrap().title, "Transcript ready");
@@ -236,13 +222,13 @@ fn a_second_try_adds_to_the_first_result() {
     let mut state = running_job(&["a.wav", "b.wav"]);
     save(&mut state, 0, "a.txt".into());
     state.files[1].state = FileState::Failed;
-    finish(&mut state, false, None);
+    finish(&mut state, BatchEnd::Finished);
     assert_eq!(state.phase(), Phase::Finished(Outcome::Partial));
     assert!(state.can_retry());
 
     state.ui = UiState::Running;
     save(&mut state, 1, "b.txt".into());
-    finish(&mut state, false, None);
+    finish(&mut state, BatchEnd::Finished);
     assert_eq!(state.phase(), Phase::Finished(Outcome::Done));
     assert_eq!(
         state.activity.as_ref().unwrap().title,
@@ -253,11 +239,11 @@ fn a_second_try_adds_to_the_first_result() {
 #[test]
 fn stopped_and_fatal_jobs_have_their_own_outcome() {
     let mut state = running_job(&["a.wav"]);
-    finish(&mut state, true, None);
+    finish(&mut state, BatchEnd::Stopped);
     assert_eq!(state.phase(), Phase::Finished(Outcome::Stopped));
 
     let mut state = running_job(&["a.wav"]);
-    finish(&mut state, false, Some("missing".into()));
+    finish(&mut state, BatchEnd::Fatal("missing".into()));
     assert_eq!(state.phase(), Phase::Finished(Outcome::Fatal));
     assert!(!state.can_retry());
 }
@@ -270,7 +256,7 @@ fn starting_over_or_changing_tab_drops_finished_files_only() {
         let mut state = running_job(&["a.wav", "b.wav"]);
         save(&mut state, 0, "a.txt".into());
         state.files[1].state = FileState::Failed;
-        finish(&mut state, false, None);
+        finish(&mut state, BatchEnd::Finished);
         leave(&mut state);
         assert_eq!(state.phase(), Phase::SetUp);
         assert_eq!(state.files.len(), 1);
