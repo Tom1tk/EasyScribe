@@ -6,14 +6,14 @@ use rune::{El, col, row, text, text_input};
 
 use super::files::{file_list, state_word};
 use super::record::live_words;
-use super::{action, note, page, percent, recordings};
+use super::{Screen, action, note, page, percent, recordings};
 use crate::app::{
     Activity, AppState, BarMode, FileEntry, FileState, Job, MessageKind, NOT_READABLE, NamingRow,
     Outcome, Tone, file_name,
 };
-use crate::theme::{metric, type_};
+use crate::theme::{C, metric, type_};
 use crate::widgets::{
-    ButtonKind, Icon, body, button, button_with, card, heading, line, message_banner, panel,
+    ButtonKind, Icon, body, button, button_with, card, heading, line, message_banner, panel, plain,
     progress_bar, strong,
 };
 
@@ -44,110 +44,80 @@ fn working_percent(s: &AppState, activity: &Activity) -> Option<f32> {
     (activity.bar == BarMode::Determinate && !s.stopping()).then_some(activity.progress)
 }
 
-pub fn working(s: &AppState) -> El {
-    let t = &s.theme;
+pub fn working(s: &AppState) -> Screen {
+    let stop = action(
+        "stop",
+        "Stop",
+        ButtonKind::Big,
+        !s.stopping(),
+        AppState::cancel_job,
+    );
     let Some(activity) = &s.activity else {
-        return page("working", Vec::new());
+        return (page("working", Vec::new()), note(""), vec![stop]);
     };
     let title = working_title(s, activity);
     let done = working_percent(s, activity);
-    let mut top = row()
+    let count = s.files.len();
+    let words = if s.log_open {
+        // The log hides the heading.
+        let done = done.map(|v| format!("  {}", percent(v)));
+        title.clone() + &done.unwrap_or_default()
+    } else if s.shows_file_rows() {
+        let finished = s.count(FileState::Done) + s.count(FileState::Failed);
+        format!("{} of {}", (finished + 1).min(count), recordings(count))
+    } else {
+        String::new()
+    };
+    let color = if activity.tone == Tone::Amber {
+        C.amber
+    } else {
+        C.teal
+    };
+    let bar = progress_bar(&title, done, color);
+    let top = row()
         .w_full()
         .gap(16.0)
         .items_start()
-        .child(heading(t, title.clone()).grow(1.0).min_w(0.0));
-    if let Some(done) = done {
-        top = top.child(text(percent(done)).font(type_::HEADING).color(t.ink));
-    }
-    let mut parts = vec![
-        top,
-        progress_bar(
-            t,
-            &title,
-            done,
-            if activity.tone == Tone::Amber {
-                t.amber
-            } else {
-                t.teal
-            },
-        ),
-    ];
-    parts.extend(message(s, activity));
-    if s.shows_file_rows() {
-        parts.push(file_card(s));
-    }
-    page("working", parts)
+        .child(heading(title).grow(1.0).min_w(0.0))
+        .children(done.map(|v| text(percent(v)).font(type_::HEADING).color(C.ink)));
+    let mut parts = vec![top, bar];
+    parts.extend(message(activity));
+    parts.extend(file_card(s));
+    (page("working", parts), note(words), vec![stop])
 }
 
-pub fn working_actions(s: &AppState) -> (El, Vec<El>) {
-    let finished = s.count(FileState::Done) + s.count(FileState::Failed);
-    let words = match &s.activity {
-        // The log hides the heading.
-        Some(activity) if s.log_open => {
-            let done = working_percent(s, activity).map(|v| format!("  {}", percent(v)));
-            working_title(s, activity) + &done.unwrap_or_default()
-        }
-        _ if s.shows_file_rows() => format!(
-            "{} of {}",
-            (finished + 1).min(s.files.len()),
-            recordings(s.files.len())
-        ),
-        _ => String::new(),
-    };
-    (
-        note(&s.theme, words),
-        vec![action(
-            s,
-            "stop",
-            "Stop",
-            ButtonKind::Big,
-            !s.stopping(),
-            AppState::cancel_job,
-        )],
-    )
-}
-
-fn message(s: &AppState, activity: &Activity) -> Option<El> {
+fn message(activity: &Activity) -> Option<El> {
     let (words, kind) = activity.message.as_ref()?;
-    Some(message_banner(&s.theme, words, *kind == MessageKind::Error))
+    Some(message_banner(words, *kind == MessageKind::Error))
 }
 
-fn file_card(s: &AppState) -> El {
-    panel(&s.theme)
-        .px(18.0)
-        .py(4.0)
-        .child(file_list(s, result_row))
+fn file_card(s: &AppState) -> Option<El> {
+    s.shows_file_rows()
+        .then(|| panel().px(18.0).py(4.0).child(file_list(s, result_row)))
 }
 
 fn result_row(s: &AppState, file: &FileEntry) -> El {
-    let t = &s.theme;
     let mut words = col().grow(1.0).min_w(0.0).child(
-        body(file.name(), t.ink)
+        body(file.name(), C.ink)
             .w_full()
             .max_lines(1)
             .truncate_middle(),
     );
     if file.state == FileState::Failed {
-        words = words.child(body(NOT_READABLE, t.crimson).w_full().wrap());
+        words = words.child(body(NOT_READABLE, C.crimson).w_full().wrap());
     }
     let row = line().child(words);
     match file.state {
-        FileState::Waiting => row.child(body("Waiting", t.muted)),
-        FileState::Working => row.child(state_word("Transcribing", t.teal_ink)),
-        FileState::Stopped => row.child(state_word("Stopped", t.muted)),
-        FileState::Failed => row.child(state_word("Failed", t.crimson)),
+        FileState::Waiting => row.child(body("Waiting", C.muted)),
+        FileState::Working => row.child(state_word("Transcribing", C.teal_ink)),
+        FileState::Stopped => row.child(state_word("Stopped", C.muted)),
+        FileState::Failed => row.child(state_word("Failed", C.crimson)),
         FileState::Done => {
-            let row = row.child(state_word("Done", t.green_ink));
+            let row = row.child(state_word("Done", C.green_ink));
             match s.outputs.get(&file.path).cloned() {
                 Some(output) => row.child(
-                    button(
-                        t,
-                        "Open",
-                        ButtonKind::Plain,
-                        true,
-                        move |s: &mut AppState| s.open_file(&output),
-                    )
-                    .label(format!("Open the transcript of {}", file.name())),
+                    plain("Open", move |s| s.open_file(&output))
+                        .label(format!("Open the transcript of {}", file.name())),
                 ),
                 None => row,
             }
@@ -155,42 +125,36 @@ fn result_row(s: &AppState, file: &FileEntry) -> El {
     }
 }
 
-pub fn finished(s: &AppState, outcome: Outcome) -> El {
-    let t = &s.theme;
+pub fn finished(s: &AppState, outcome: Outcome) -> Screen {
+    let (left, buttons) = finished_actions(s, outcome);
     let Some(activity) = &s.activity else {
-        return page("finished", Vec::new());
+        return (page("finished", Vec::new()), left, buttons);
     };
     let ink = match outcome {
-        Outcome::Done => t.green_ink,
-        Outcome::Partial | Outcome::Stopped => t.ink,
-        Outcome::Failed | Outcome::Fatal => t.crimson,
+        Outcome::Done => C.green_ink,
+        Outcome::Partial | Outcome::Stopped => C.ink,
+        Outcome::Failed | Outcome::Fatal => C.crimson,
     };
-    let mut title = row().w_full().gap(8.0).center_y();
-    if outcome == Outcome::Done {
-        title = title.child(Icon::Check.draw(20.0, ink));
-    }
-    title = title.child(
-        heading(t, activity.title.clone())
-            .color(ink)
-            .grow(1.0)
-            .min_w(0.0),
-    );
-    let mut top = col().w_full().gap(4.0).child(title);
-    if !activity.detail.is_empty() {
-        top = top.child(
-            body(activity.detail.clone(), t.muted)
-                .w_full()
-                .wrap_anywhere(),
+    let title = row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .children((outcome == Outcome::Done).then(|| Icon::Check.draw(20.0, ink)))
+        .child(
+            heading(activity.title.clone())
+                .color(ink)
+                .grow(1.0)
+                .min_w(0.0),
         );
-    }
-    let mut parts = vec![top];
-    parts.extend(message(s, activity));
-    if s.shows_file_rows() {
-        parts.push(file_card(s));
-    }
-    if s.rename_visible {
-        parts.push(rename(s));
-    }
+    let detail = (!activity.detail.is_empty()).then(|| {
+        body(activity.detail.clone(), C.muted)
+            .w_full()
+            .wrap_anywhere()
+    });
+    let mut parts = vec![col().w_full().gap(4.0).child(title).children(detail)];
+    parts.extend(message(activity));
+    parts.extend(file_card(s));
+    parts.extend(s.rename_visible.then(|| rename(s)));
     if let Some(find) = &s.find_card {
         parts.push(offer(
             s,
@@ -212,7 +176,49 @@ pub fn finished(s: &AppState, outcome: Outcome) -> El {
     if s.job == Job::Record && !s.live.is_empty() {
         parts.push(live_words(s).h(260.0));
     }
-    page("finished", parts)
+    (page("finished", parts), left, buttons)
+}
+
+fn finished_actions(s: &AppState, outcome: Outcome) -> (El, Vec<El>) {
+    use ButtonKind::{Big, Primary};
+    let again = if s.job == Job::Files {
+        "Transcribe more"
+    } else {
+        "New recording"
+    };
+    let left = action("start-over", again, Big, true, AppState::start_over);
+    let has_folder = s.last_output_folder.is_some();
+    let done = outcome == Outcome::Done;
+    let one = done && s.last_transcript.is_some() && !(s.job == Job::Files && s.outputs.len() > 1);
+    let mut buttons = Vec::new();
+    if !s.log_open && matches!(outcome, Outcome::Failed | Outcome::Fatal) {
+        buttons.push(action("open-log", "Open log", Big, true, |s| {
+            s.log_open = true;
+        }));
+    }
+    if has_folder && outcome != Outcome::Fatal {
+        let kind = if done && !one { Primary } else { Big };
+        buttons.push(action("open-folder", "Open folder", kind, true, |s| {
+            s.open_folder();
+        }));
+    }
+    if one {
+        buttons.push(action(
+            "open-transcript",
+            "Open transcript",
+            Primary,
+            true,
+            |s| s.open_transcript(),
+        ));
+    } else if !done && s.can_retry() {
+        let label = if outcome == Outcome::Partial {
+            "Try failed again"
+        } else {
+            "Try again"
+        };
+        buttons.push(action("try-again", label, Primary, true, AppState::retry));
+    }
+    (left, buttons)
 }
 
 fn offer(
@@ -222,26 +228,19 @@ fn offer(
     (key, label): (&'static str, &'static str),
     run: fn(&mut AppState),
 ) -> El {
-    let t = &s.theme;
     let words = col()
         .grow(1.0)
         .min_w(0.0)
         .gap(2.0)
-        .child(text(title.to_owned()).font(type_::TITLE).color(t.ink))
-        .child(body(about, t.muted).w_full().wrap());
-    card(
-        t,
-        vec![
-            line()
-                .py(12.0)
-                .child(words)
-                .child(button(t, label, ButtonKind::Plain, s.idle(), run).key(key)),
-        ],
-    )
+        .child(text(title.to_owned()).font(type_::TITLE).color(C.ink))
+        .child(body(about, C.muted).w_full().wrap());
+    card([line()
+        .py(12.0)
+        .child(words)
+        .child(button(label, ButtonKind::Plain, s.idle(), run).key(key))])
 }
 
-fn field(s: &AppState, input: El) -> El {
-    let t = &s.theme;
+fn field(input: El) -> El {
     row()
         .grow(1.0)
         .min_w(0.0)
@@ -249,98 +248,102 @@ fn field(s: &AppState, input: El) -> El {
         .px(12.0)
         .center_y()
         .radius(metric::RADIUS_MD)
-        .fill(t.surface)
-        .border(1.0, t.border_strong)
+        .fill(C.surface)
+        .border(1.0, C.border_strong)
         .child(
             input
                 .w_full()
                 .single_line()
-                .color(t.ink)
-                .caret(t.ink, t.teal_soft),
+                .color(C.ink)
+                .caret(C.ink, C.teal_soft),
         )
 }
 
 fn rename(s: &AppState) -> El {
-    let t = &s.theme;
     let input = text_input(&s.rename_edit, type_::BODY)
         .key("rename-input")
         .label("New name")
-        .placeholder("Type a new name", t.muted)
+        .placeholder("Type a new name", C.muted)
         .on_edit(|s: &mut AppState| &mut s.rename_edit)
         .on_submit(|s: &mut AppState, _tx| s.commit_rename());
-    let row = line()
-        .child(body("Name", t.ink))
-        .child(field(s, input))
-        .child(
-            button(
-                t,
-                "Rename",
-                ButtonKind::Plain,
-                s.idle(),
-                AppState::commit_rename,
-            )
-            .key("rename-button"),
-        );
+    let row = line().child(body("Name", C.ink)).child(field(input)).child(
+        button(
+            "Rename",
+            ButtonKind::Plain,
+            s.idle(),
+            AppState::commit_rename,
+        )
+        .key("rename-button"),
+    );
     let mut rows = col().w_full().child(row);
     if !s.rename_note.is_empty() {
         rows = rows.child(
-            body(s.rename_note.clone(), s.rename_note_tone.color(t))
+            body(s.rename_note.clone(), s.rename_note_tone.color())
                 .w_full()
                 .wrap()
                 .pb(12.0),
         );
     }
-    card(t, vec![rows])
+    card([rows])
 }
 
-pub fn naming(s: &AppState) -> El {
-    let t = &s.theme;
+pub fn naming(s: &AppState) -> Screen {
+    let left = note(current_name(s).unwrap_or_default());
+    let buttons = vec![
+        action(
+            "skip-names",
+            "Skip names",
+            ButtonKind::Big,
+            true,
+            AppState::skip_naming,
+        ),
+        action(
+            "save-names",
+            "Save with names",
+            ButtonKind::Primary,
+            true,
+            AppState::save_naming,
+        ),
+    ];
     let Some(naming) = &s.naming else {
-        return page("naming", Vec::new());
+        return (page("naming", Vec::new()), left, buttons);
     };
+    let found = outputs::plural(naming.rows.len(), "speaker");
     let top = col()
         .w_full()
         .gap(4.0)
-        .child(heading(
-            t,
-            format!("We found {}", outputs::plural(naming.rows.len(), "speaker")),
-        ))
+        .child(heading(format!("We found {found}")))
         .child(
             body(
                 "Play a sample of each voice, then type the name. Leave a box empty to keep “Speaker 1”.",
-                t.muted,
+                C.muted,
             )
             .w_full()
             .wrap(),
         );
-    let rows = naming.rows.iter().enumerate();
-    page(
-        "naming",
-        vec![top, card(t, rows.map(|(i, r)| speaker(s, i, r)).collect())],
-    )
+    let rows = naming
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(i, row)| speaker(i, row));
+    (page("naming", vec![top, card(rows)]), left, buttons)
 }
 
-fn speaker(s: &AppState, index: usize, speaker: &NamingRow) -> El {
-    let t = &s.theme;
+fn speaker(index: usize, speaker: &NamingRow) -> El {
     let clip = speaker.clip.clone();
     let (label, icon) = match clip {
         Some(_) => ("Play sample", Some(Icon::Play)),
         None => ("No sample", None),
     };
-    let sample = button_with(
-        t,
-        icon,
-        label,
-        ButtonKind::Plain,
-        clip.is_some(),
-        move |s: &mut AppState| s.play_clip(clip.as_ref()),
-    )
+    let sample = button_with(icon, label, ButtonKind::Plain, clip.is_some(), move |s| {
+        s.play_clip(clip.as_ref())
+    })
     .w(136.0)
     .label(format!("{label}, {}", speaker.default_name));
     let input = text_input(&speaker.edit, type_::BODY)
         .key(format!("speaker-name-{index}"))
         .label(format!("Name for {}", speaker.default_name))
-        .placeholder("Type a name", t.muted)
+        .placeholder("Type a name", C.muted)
         .on_edit(move |s: &mut AppState| {
             &mut s.naming.as_mut().expect("naming panel").rows[index].edit
         })
@@ -348,12 +351,12 @@ fn speaker(s: &AppState, index: usize, speaker: &NamingRow) -> El {
     let row = line()
         .key(format!("speaker-{index}"))
         .child(
-            strong(speaker.default_name.clone(), t.amber_ink)
+            strong(speaker.default_name.clone(), C.amber_ink)
                 .min_w(80.0)
                 .shrink_by(0.0),
         )
         .child(sample)
-        .child(field(s, input));
+        .child(field(input));
     match speaker.share {
         Some(share) => row.child(
             body(
@@ -361,34 +364,10 @@ fn speaker(s: &AppState, index: usize, speaker: &NamingRow) -> El {
                     "{}% of the talking",
                     (share * 100.0).round_ties_even() as i32
                 ),
-                t.muted,
+                C.muted,
             )
             .min_w(118.0),
         ),
         None => row,
     }
-}
-
-pub fn naming_actions(s: &AppState) -> (El, Vec<El>) {
-    (
-        note(&s.theme, current_name(s).unwrap_or_default()),
-        vec![
-            action(
-                s,
-                "skip-names",
-                "Skip names",
-                ButtonKind::Big,
-                true,
-                AppState::skip_naming,
-            ),
-            action(
-                s,
-                "save-names",
-                "Save with names",
-                ButtonKind::Primary,
-                true,
-                AppState::save_naming,
-            ),
-        ],
-    )
 }

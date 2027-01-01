@@ -1,85 +1,44 @@
 //! The palette, type scale and shared metrics. The light theme is fixed:
 //! the product has no dark mode, so no OS appearance is consulted.
 
+use std::sync::LazyLock;
+
 use rune::Color;
 use rune::tok::{Family, TextStyle};
 
-pub fn hx(value: &str) -> Color {
-    rune::color::hex(value).expect("valid theme hex")
+macro_rules! palette {
+    ($($name:ident $rgb:literal)*) => {
+        pub struct Palette { $(pub $name: Color),* }
+        /// The colours of the window.
+        pub static C: LazyLock<Palette> = LazyLock::new(|| Palette { $($name: Color::srgb($rgb)),* });
+    };
 }
 
-#[derive(Clone, Debug)]
-pub struct Theme {
-    pub bg: Color,
-    pub surface: Color,
-    pub surface_alt: Color,
-    pub border: Color,
-    pub border_strong: Color,
-    pub ink: Color,
-    pub muted: Color,
-    pub faint: Color,
-    pub secondary: Color,
-    pub secondary_hover: Color,
-
-    pub teal: Color,
-    pub teal_hover: Color,
-    pub teal_soft: Color,
-    pub teal_ink: Color,
-
-    pub coral: Color,
-    pub coral_hover: Color,
-    pub coral_soft: Color,
-    pub coral_ink: Color,
-
-    pub amber: Color,
-    pub amber_ink: Color,
-
-    pub green_soft: Color,
-    pub green_ink: Color,
-
-    pub crimson: Color,
-    pub crimson_soft: Color,
-
-    pub shadow: Color,
-    pub scrim: Color,
-}
-
-impl Default for Theme {
-    fn default() -> Self {
-        Self {
-            bg: hx("#F4F6FB"),
-            surface: hx("#FFFFFF"),
-            surface_alt: hx("#EEF1F7"),
-            border: hx("#DCE1EC"),
-            border_strong: hx("#C3CAD9"),
-            ink: hx("#131A2B"),
-            muted: hx("#55607A"),
-            faint: hx("#9AA3B8"),
-            secondary: hx("#E8ECF4"),
-            secondary_hover: hx("#DCE1EC"),
-            teal: hx("#0B7A75"),
-            teal_hover: hx("#08625E"),
-            teal_soft: hx("#DDF3F1"),
-            teal_ink: hx("#075E5A"),
-            coral: hx("#C8402A"),
-            coral_hover: hx("#A8341F"),
-            coral_soft: hx("#FDE7E1"),
-            coral_ink: hx("#A3341C"),
-            amber: hx("#B87400"),
-            amber_ink: hx("#8A5300"),
-            green_soft: hx("#E1F4E8"),
-            green_ink: hx("#16613A"),
-            crimson: hx("#A61F35"),
-            crimson_soft: hx("#FCE8EB"),
-            shadow: hx("#131A2B").alpha(0.055),
-            scrim: Color {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.24,
-            },
-        }
-    }
+palette! {
+    bg 0xF4F6FB
+    surface 0xFFFFFF
+    surface_alt 0xEEF1F7
+    border 0xDCE1EC
+    border_strong 0xC3CAD9
+    ink 0x131A2B
+    muted 0x55607A
+    faint 0x9AA3B8
+    secondary 0xE8ECF4
+    secondary_hover 0xDCE1EC
+    teal 0x0B7A75
+    teal_hover 0x08625E
+    teal_soft 0xDDF3F1
+    teal_ink 0x075E5A
+    coral 0xC8402A
+    coral_hover 0xA8341F
+    coral_soft 0xFDE7E1
+    coral_ink 0xA3341C
+    amber 0xB87400
+    amber_ink 0x8A5300
+    green_soft 0xE1F4E8
+    green_ink 0x16613A
+    crimson 0xA61F35
+    crimson_soft 0xFCE8EB
 }
 
 pub mod type_ {

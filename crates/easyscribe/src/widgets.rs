@@ -2,7 +2,8 @@
 
 use rune::{Color, Cursor, El, LoopSpec, Shape, col, el, row, text};
 
-use crate::theme::{Theme, metric, type_};
+use crate::app::AppState;
+use crate::theme::{C, metric, type_};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonKind {
@@ -22,32 +23,35 @@ impl ButtonKind {
     }
 }
 
-pub fn button<S: 'static>(
-    t: &Theme,
+pub fn button(
     label: impl Into<String>,
     kind: ButtonKind,
     enabled: bool,
-    on_press: impl Fn(&mut S) + 'static,
+    on_press: impl Fn(&mut AppState) + 'static,
 ) -> El {
-    button_with(t, None, label, kind, enabled, on_press)
+    button_with(None, label, kind, enabled, on_press)
+}
+
+/// A small button inside the page that always works.
+pub fn plain(label: impl Into<String>, on_press: impl Fn(&mut AppState) + 'static) -> El {
+    button(label, ButtonKind::Plain, true, on_press)
 }
 
 /// A button with an icon before its label.
-pub fn button_with<S: 'static>(
-    t: &Theme,
+pub fn button_with(
     icon: Option<Icon>,
     label: impl Into<String>,
     kind: ButtonKind,
     enabled: bool,
-    on_press: impl Fn(&mut S) + 'static,
+    on_press: impl Fn(&mut AppState) + 'static,
 ) -> El {
     let label = label.into();
     let (fill, hover, ink, border) = match kind {
-        ButtonKind::Primary => (t.teal, t.teal_hover, Color::WHITE, None),
-        ButtonKind::PrimaryRecord => (t.coral, t.coral_hover, Color::WHITE, None),
-        _ => (t.surface, t.surface_alt, t.ink, Some(t.border_strong)),
+        ButtonKind::Primary => (C.teal, C.teal_hover, Color::WHITE, None),
+        ButtonKind::PrimaryRecord => (C.coral, C.coral_hover, Color::WHITE, None),
+        _ => (C.surface, C.surface_alt, C.ink, Some(C.border_strong)),
     };
-    let ink = if enabled { ink } else { t.faint };
+    let ink = if enabled { ink } else { C.faint };
     let mut b = row()
         .role("button")
         .label(label.clone())
@@ -61,12 +65,12 @@ pub fn button_with<S: 'static>(
         .fill(if enabled || border.is_some() {
             fill
         } else {
-            t.secondary
+            C.secondary
         })
         .disabled(!enabled)
         .focusable(enabled);
     if let Some(border) = border {
-        b = b.border(1.0, if enabled { border } else { t.border });
+        b = b.border(1.0, if enabled { border } else { C.border });
     } else {
         b = b.min_w(180.0);
     }
@@ -79,9 +83,9 @@ pub fn button_with<S: 'static>(
                 2.0,
                 2.0,
                 if kind == ButtonKind::PrimaryRecord {
-                    t.coral
+                    C.coral
                 } else {
-                    t.teal
+                    C.teal
                 },
             )
             .on_press(on_press);
@@ -98,11 +102,10 @@ pub fn button_with<S: 'static>(
 }
 
 /// An underlined text button. `name` is what a screen reader says.
-pub fn link<S: 'static>(
-    t: &Theme,
+pub fn link(
     label: &'static str,
     name: impl Into<String>,
-    on_press: impl Fn(&mut S) + 'static,
+    on_press: impl Fn(&mut AppState) + 'static,
 ) -> El {
     col()
         .role("button")
@@ -112,28 +115,27 @@ pub fn link<S: 'static>(
         .py(4.0)
         .radius(metric::RADIUS_SM)
         .focusable(true)
-        .hover(t.surface_alt)
+        .hover(C.surface_alt)
         .press(Color::BLACK.alpha(0.05))
         .cursor(Cursor::Pointer)
-        .focus_ring(2.0, 0.0, t.teal)
+        .focus_ring(2.0, 0.0, C.teal)
         .on_press(on_press)
-        .child(text(label).font(type_::BODY).color(t.teal_ink).max_lines(1))
-        .child(el().w_full().h(1.0).fill(t.teal_ink))
+        .child(text(label).font(type_::BODY).color(C.teal_ink).max_lines(1))
+        .child(el().w_full().h(1.0).fill(C.teal_ink))
 }
 
 /// An on/off switch. The whole row it sits in is not pressable: only the switch.
-pub fn switch<S: 'static>(
-    t: &Theme,
+pub fn switch(
     name: &str,
     on: bool,
     enabled: bool,
-    on_toggle: impl Fn(&mut S) + 'static,
+    on_toggle: impl Fn(&mut AppState) + 'static,
 ) -> El {
     let track = match (on, enabled) {
-        (true, true) => t.teal,
+        (true, true) => C.teal,
 
-        (false, true) => t.muted,
-        (_, false) => t.border,
+        (false, true) => C.muted,
+        (_, false) => C.border,
     };
     let mut s = row()
         .role("switch")
@@ -154,35 +156,66 @@ pub fn switch<S: 'static>(
     if enabled {
         s = s
             .cursor(Cursor::Pointer)
-            .focus_ring(2.0, 2.0, t.teal)
+            .focus_ring(2.0, 2.0, C.teal)
             .on_press(on_toggle);
     }
     s
 }
 
-/// A white box with the page's standard border.
-pub fn panel(t: &Theme) -> El {
+/// One choice of a radio group: a box tinted with `color` while it is chosen.
+pub fn radio(name: String, on: bool, color: Color, soft: Color) -> El {
+    let choice = col()
+        .role("radio")
+        .label(name)
+        .checked(on)
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .focus_ring(2.0, 2.0, color);
+    if on {
+        choice.fill(soft).border(2.0, color)
+    } else {
+        choice
+            .fill(C.surface)
+            .border(1.0, C.border)
+            .hover(C.surface_alt)
+    }
+}
+
+/// A sentence or two in a tinted box.
+pub fn notice(value: impl Into<String>, fill: Color, ink: Color) -> El {
     col()
         .w_full()
-        .fill(t.surface)
+        .radius(metric::RADIUS_MD)
+        .fill(fill)
+        .px(12.0)
+        .py(10.0)
+        .child(body(value, ink).wrap())
+}
+
+/// A white box with the page's standard border.
+pub fn panel() -> El {
+    col()
+        .w_full()
+        .fill(C.surface)
         .radius(metric::RADIUS_LG)
-        .border(1.0, t.border)
+        .border(1.0, C.border)
 }
 
 /// A panel of rows with a thin line between them.
-pub fn card(t: &Theme, rows: Vec<El>) -> El {
-    let mut body = panel(t).px(18.0).py(4.0).shrink_by(0.0);
-    for (i, line) in rows.into_iter().enumerate() {
-        if i > 0 {
-            body = body.child(divider(t));
-        }
-        body = body.child(line);
-    }
-    body
+pub fn card(rows: impl IntoIterator<Item = El>) -> El {
+    let rows = rows
+        .into_iter()
+        .enumerate()
+        .flat_map(|(i, line)| [(i > 0).then(divider), Some(line)]);
+    panel()
+        .px(18.0)
+        .py(4.0)
+        .shrink_by(0.0)
+        .children(rows.flatten())
 }
 
-pub fn divider(t: &Theme) -> El {
-    el().w_full().h(1.0).shrink_by(0.0).fill(t.secondary)
+pub fn divider() -> El {
+    el().w_full().h(1.0).shrink_by(0.0).fill(C.secondary)
 }
 
 /// One line of a card.
@@ -190,8 +223,8 @@ pub fn line() -> El {
     row().w_full().min_h(52.0).py(8.0).gap(14.0).center_y()
 }
 
-pub fn heading(t: &Theme, value: impl Into<String>) -> El {
-    text(value.into()).font(type_::HEADING).color(t.ink).wrap()
+pub fn heading(value: impl Into<String>) -> El {
+    text(value.into()).font(type_::HEADING).color(C.ink).wrap()
 }
 
 pub fn body(value: impl Into<String>, color: Color) -> El {
@@ -295,7 +328,7 @@ fn gear() -> Vec<[f32; 2]> {
 }
 
 /// A progress bar. `None` moves without a number.
-pub fn progress_bar(t: &Theme, name: &str, value: Option<f32>, color: Color) -> El {
+pub fn progress_bar(name: &str, value: Option<f32>, color: Color) -> El {
     let track = row()
         .role("progressbar")
         .label(name.to_owned())
@@ -303,7 +336,7 @@ pub fn progress_bar(t: &Theme, name: &str, value: Option<f32>, color: Color) -> 
         .h(12.0)
         .shrink_by(0.0)
         .radius(6.0)
-        .fill(t.border)
+        .fill(C.border)
         .clip_rounded(6.0);
     let fill = el().h_full().radius(6.0).fill(color);
     match value.map(|v| v.clamp(0.0, 1.0)) {
@@ -321,15 +354,13 @@ pub fn progress_bar(t: &Theme, name: &str, value: Option<f32>, color: Color) -> 
     }
 }
 
-pub fn message_banner(t: &Theme, value: &str, error: bool) -> El {
-    col()
-        .w_full()
-        .shrink_by(0.0)
-        .radius(metric::RADIUS_MD)
-        .fill(if error { t.crimson_soft } else { t.surface_alt })
-        .px(14.0)
-        .py(10.0)
-        .child(body(value, if error { t.crimson } else { t.ink }).wrap())
+pub fn message_banner(value: &str, error: bool) -> El {
+    let (fill, ink) = if error {
+        (C.crimson_soft, C.crimson)
+    } else {
+        (C.surface_alt, C.ink)
+    };
+    notice(value, fill, ink).px(14.0).shrink_by(0.0)
 }
 
 pub fn logo(size: f32) -> El {
@@ -342,7 +373,7 @@ pub fn logo(size: f32) -> El {
         .key("logo")
         .size(size, size)
         .radius(size * 0.28)
-        .fill(crate::theme::hx("#0B7A75"))
+        .fill(C.teal)
         .clip_rounded(size * 0.28);
     for (i, height) in heights.iter().enumerate() {
         let x = left + i as f32 * (bar_w + gap);
