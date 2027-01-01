@@ -35,7 +35,7 @@ pub struct BatchRequest {
     pub taken: HashSet<PathBuf>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct BatchDone {
     pub saved: Vec<PathBuf>,
     pub failed: Vec<PathBuf>,
@@ -43,8 +43,9 @@ pub struct BatchDone {
     pub end: BatchEnd,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub enum BatchEnd {
+    #[default]
     Finished,
     Stopped,
     /// A program file is missing; the remaining files were not tried.
@@ -105,10 +106,9 @@ pub fn spawn_batch(paths: Paths, request: BatchRequest, cancel: CancelToken, out
         &outbox,
         |error| {
             Event::BatchDone(BatchDone {
-                saved: Vec::new(),
                 failed: files,
-                recording_segments: None,
                 end: BatchEnd::Fatal(format!("Could not start transcription: {error}")),
+                ..BatchDone::default()
             })
         },
         move || Event::BatchDone(batch(&paths, request, &cancel, &reports)),
@@ -116,134 +116,101 @@ pub fn spawn_batch(paths: Paths, request: BatchRequest, cancel: CancelToken, out
 }
 
 fn batch(paths: &Paths, request: BatchRequest, cancel: &CancelToken, outbox: &Outbox) -> BatchDone {
-    let reporter: Arc<dyn Reporter> = Arc::new(outbox.clone());
     let total = request.files.len();
-    let mut saved = Vec::new();
-    let mut failed = Vec::new();
-    let mut recording_segments = None;
-    let mut end = BatchEnd::Finished;
+    let mut done = BatchDone::default();
     // Two inputs with the same stem (interview.mp3 and interview.wav,
     // or same-named files from different folders) must not overwrite
     // each other's transcript.
-    let mut planned: HashSet<PathBuf> = request.taken;
+    let mut planned = request.taken.clone();
 
     for (index, input) in request.files.iter().enumerate() {
         if cancel.is_cancelled() {
-            end = BatchEnd::Stopped;
+            done.end = BatchEnd::Stopped;
             break;
         }
         outbox.send(Event::FileState(input.clone(), FileState::Working));
-        reporter.log("");
-        reporter.log(&"─".repeat(50));
-        reporter.log(&format!(
-            "[File {}/{}] {}",
-            index + 1,
-            total,
-            input.file_name().and_then(|n| n.to_str()).unwrap_or("?")
-        ));
-
-        reporter.status(easyscribe_core::Status::ExtractingAudio);
-        reporter.progress(0.0);
-        let temp = match ffmpeg::extract_audio(paths, input, cancel, reporter.as_ref()) {
-            Ok(temp) => temp,
-            Err(Error::Cancelled) => {
-                reporter.log("[Cancelled] Operation stopped by user");
-                outbox.send(Event::FileState(input.clone(), FileState::Stopped));
-                end = BatchEnd::Stopped;
-                break;
-            }
-            Err(error @ (Error::FfmpegNotFound(_) | Error::ModelNotFound(_))) => {
-                reporter.log(&format!("[Fatal] {error}"));
-                outbox.send(Event::FileState(input.clone(), FileState::Failed));
-                failed.push(input.clone());
-                end = BatchEnd::Fatal(error.to_string());
-                break;
-            }
-            Err(error) => {
-                reporter.log(&format!(
-                    "[Error] {}: {error}",
-                    input.file_name().and_then(|n| n.to_str()).unwrap_or("?")
-                ));
-                outbox.send(Event::FileState(input.clone(), FileState::Failed));
-                failed.push(input.clone());
+        let name = input.file_name().and_then(|n| n.to_str()).unwrap_or("?");
+        outbox.log("");
+        outbox.log(&"─".repeat(50));
+        outbox.log(&format!("[File {}/{total}] {name}", index + 1));
+        match transcribe_file(paths, &request, input, &mut planned, cancel, outbox) {
+            Ok((output, segments)) => {
+                done.saved.push(output.clone());
+                done.recording_segments = request.best_quality.then_some(segments);
+                let input = input.clone();
+                outbox.send(Event::FileSaved { input, output });
                 continue;
             }
-        };
-
-        let output = if request.best_quality {
-            outputs::best_quality_output(input)
-        } else {
-            outputs::transcript_output(input, request.output_folder.as_deref())
-        };
-        let output = outputs::unique_output_path(output, &planned);
-        planned.insert(output.clone());
-        let transcribe = transcriber::TranscribeRequest {
-            audio_path: &temp,
-            output_path: &output,
-            add_timestamps: request.timestamps,
-            diarize: request.diarize,
-        };
-        let result = transcriber::transcribe(paths, &transcribe, cancel, &reporter, Some(outbox));
-        let _ = std::fs::remove_file(&temp);
-        match result {
-            Ok(segments) => {
-                saved.push(output.clone());
-                if request.best_quality {
-                    recording_segments = Some(segments);
-                }
-                outbox.send(Event::FileSaved {
-                    input: input.clone(),
-                    output,
-                });
-            }
             Err(Error::Cancelled) => {
-                reporter.log("[Cancelled] Operation stopped by user");
+                outbox.log("[Cancelled] Operation stopped by user");
                 outbox.send(Event::FileState(input.clone(), FileState::Stopped));
-                end = BatchEnd::Stopped;
+                done.end = BatchEnd::Stopped;
                 break;
             }
             Err(error @ (Error::FfmpegNotFound(_) | Error::ModelNotFound(_))) => {
-                reporter.log(&format!("[Fatal] {error}"));
-                outbox.send(Event::FileState(input.clone(), FileState::Failed));
-                failed.push(input.clone());
-                end = BatchEnd::Fatal(error.to_string());
-                break;
+                outbox.log(&format!("[Fatal] {error}"));
+                done.end = BatchEnd::Fatal(error.to_string());
             }
             Err(
                 error @ (Error::FfmpegExtraction(_)
                 | Error::Transcription(_)
                 | Error::WriteTranscript(_)),
-            ) => {
-                reporter.log(&format!(
-                    "[Error] {}: {error}",
-                    input.file_name().and_then(|n| n.to_str()).unwrap_or("?")
-                ));
-                outbox.send(Event::FileState(input.clone(), FileState::Failed));
-                failed.push(input.clone());
-            }
-            Err(error) => {
-                reporter.log(&format!(
-                    "[Unexpected Error] {}: {error}",
-                    input.file_name().and_then(|n| n.to_str()).unwrap_or("?")
-                ));
-                outbox.send(Event::FileState(input.clone(), FileState::Failed));
-                failed.push(input.clone());
-            }
+            ) => outbox.log(&format!("[Error] {name}: {error}")),
+            Err(error) => outbox.log(&format!("[Unexpected Error] {name}: {error}")),
+        }
+        outbox.send(Event::FileState(input.clone(), FileState::Failed));
+        done.failed.push(input.clone());
+        if matches!(done.end, BatchEnd::Fatal(_)) {
+            break;
         }
     }
-    if !failed.is_empty() && matches!(end, BatchEnd::Finished) && failed.len() < total {
-        reporter.log("");
-        reporter.log(&format!(
-            "[Summary] Completed with {} error(s) out of {total} file(s)",
-            failed.len()
+    let failed = done.failed.len();
+    if matches!(done.end, BatchEnd::Finished) && (1..total).contains(&failed) {
+        outbox.log("");
+        outbox.log(&format!(
+            "[Summary] Completed with {failed} error(s) out of {total} file(s)"
         ));
     }
-    BatchDone {
-        saved,
-        failed,
-        recording_segments,
-        end,
-    }
+    done
+}
+
+/// One file: extract its audio, transcribe it and save the transcript.
+fn transcribe_file(
+    paths: &Paths,
+    request: &BatchRequest,
+    input: &Path,
+    planned: &mut HashSet<PathBuf>,
+    cancel: &CancelToken,
+    outbox: &Outbox,
+) -> Result<(PathBuf, Vec<Segment>), Error> {
+    let reporter: Arc<dyn Reporter> = Arc::new(outbox.clone());
+    reporter.status(easyscribe_core::Status::ExtractingAudio);
+    reporter.progress(0.0);
+    let temp = ffmpeg::extract_audio(paths, input, cancel, reporter.as_ref()).map_err(|error| {
+        // A disk error here is a failed extraction, not an unexpected one.
+        if let Error::Io(io) = error {
+            Error::FfmpegExtraction(io.to_string())
+        } else {
+            error
+        }
+    })?;
+
+    let output = if request.best_quality {
+        outputs::best_quality_output(input)
+    } else {
+        outputs::transcript_output(input, request.output_folder.as_deref())
+    };
+    let output = outputs::unique_output_path(output, planned);
+    planned.insert(output.clone());
+    let transcribe = transcriber::TranscribeRequest {
+        audio_path: &temp,
+        output_path: &output,
+        add_timestamps: request.timestamps,
+        diarize: request.diarize,
+    };
+    let result = transcriber::transcribe(paths, &transcribe, cancel, &reporter, Some(outbox));
+    let _ = std::fs::remove_file(&temp);
+    Ok((output, result?))
 }
 
 pub fn spawn_recording(paths: Paths, request: RecordRequest, stop: CancelToken, outbox: Outbox) {
