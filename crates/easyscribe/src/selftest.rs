@@ -61,9 +61,7 @@ fn checks(paths: &Paths, log: &mut SelftestLog) -> Result<(), String> {
         check_speech_after_silence(paths, &wav, &expected)
     });
     log.step("live words", None, || check_live_words(paths, &wav));
-    log.step("speaker diarization (child process)", None, || {
-        check_speakers(paths, &wav)
-    });
+    log.step("speaker diarization", None, || check_speakers(paths, &wav));
     log.step("silence produces no speech", None, || check_silence(paths));
     Ok(())
 }

@@ -30,6 +30,7 @@ pub use error::{Error, Result};
 pub use model::{AssignedSegment, Segment, SpeakerShare, Status, Turn};
 pub use report::{CancelToken, PauseToken, Reporter, SilentReporter};
 
+mod child;
 mod model;
 mod report;
 #[cfg(windows)]
