@@ -23,7 +23,7 @@ pub const OFFLINE_ENV: &[(&str, &str)] = &[
 /// Install the offline environment before any other work.
 pub fn install() {
     for (key, value) in OFFLINE_ENV {
-        // Safe in edition 2024: the process is single-threaded at this point.
+        // SAFETY: the process is single-threaded at this point.
         unsafe { std::env::set_var(key, value) };
     }
 }

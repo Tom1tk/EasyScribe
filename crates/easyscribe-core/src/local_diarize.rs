@@ -87,20 +87,17 @@ impl LocalDiarizer {
         unsafe {
             let mut callback_box =
                 progress_callback.map(|cb| Box::new(cb) as Box<ProgressCallback>);
-            let callback_ptr = callback_box
-                .as_mut()
-                .map(|boxed| boxed.as_mut() as *mut ProgressCallback as *mut c_void)
-                .unwrap_or(null_mut());
+            let callback_ptr = callback_box.as_mut().map_or(null_mut(), |boxed| {
+                boxed.as_mut() as *mut ProgressCallback as *mut c_void
+            });
 
             let result = sherpa_rs_sys::SherpaOnnxOfflineSpeakerDiarizationProcessWithCallback(
                 self.sd,
                 samples_ptr,
                 samples.len() as i32,
-                if callback_box.is_some() {
-                    Some(progress_callback_wrapper)
-                } else {
-                    None
-                },
+                callback_box
+                    .as_ref()
+                    .map(|_| progress_callback_wrapper as _),
                 callback_ptr,
             );
             if result.is_null() {
@@ -114,18 +111,18 @@ impl LocalDiarizer {
             let segments_ptr: *const sherpa_rs_sys::SherpaOnnxOfflineSpeakerDiarizationSegment =
                 sherpa_rs_sys::SherpaOnnxOfflineSpeakerDiarizationResultSortByStartTime(result);
 
-            let mut segments = Vec::new();
-            if !segments_ptr.is_null() && num_segments > 0 {
-                let slice = std::slice::from_raw_parts(segments_ptr, num_segments as usize);
-                segments.reserve(slice.len());
-                for segment in slice {
-                    segments.push(Segment {
+            let segments: Vec<Segment> = if segments_ptr.is_null() || num_segments <= 0 {
+                Vec::new()
+            } else {
+                std::slice::from_raw_parts(segments_ptr, num_segments as usize)
+                    .iter()
+                    .map(|segment| Segment {
                         start: segment.start,
                         end: segment.end,
                         speaker: segment.speaker,
-                    });
-                }
-            }
+                    })
+                    .collect()
+            };
 
             sherpa_rs_sys::SherpaOnnxOfflineSpeakerDiarizationDestroySegment(segments_ptr);
             sherpa_rs_sys::SherpaOnnxOfflineSpeakerDiarizationDestroyResult(result);
@@ -175,8 +172,9 @@ unsafe extern "C" fn progress_callback_wrapper(
     callback(num_processed_chunk, num_total_chunks)
 }
 
-// The native pointer is only used from the owning thread; upstream marks its
-// equivalent type Send + Sync, and the worker may move it between threads.
+// SAFETY: the native pointer is only used from the owning thread; upstream
+// marks its equivalent type Send + Sync, and the worker may move it between
+// threads.
 unsafe impl Send for LocalDiarizer {}
 unsafe impl Sync for LocalDiarizer {}
 
