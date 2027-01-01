@@ -1,15 +1,17 @@
 //! Microphone capture, crash-safe PCM writing and level metering.
 
 use std::collections::VecDeque;
+use std::fs::File;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TrySendError};
 use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{Sample, SampleFormat, Stream};
-use serde::Serialize;
+use cpal::{FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig};
 
 use crate::audio::AntiAliasResampler;
 use crate::config::VAD_SAMPLE_RATE;
@@ -18,7 +20,8 @@ use crate::report::PauseToken;
 use crate::{Error, Result};
 
 pub const PCM_SAMPLE_RATE: u32 = 16_000;
-const FSYNC_EVERY: u64 = 50;
+const FSYNC_EVERY: usize = 50;
+const PCM_QUEUE_CHUNKS: usize = 256;
 const VAD_QUEUE_CHUNKS: usize = 60 * 16_000 / 512;
 
 #[derive(Debug, Clone)]
@@ -43,13 +46,12 @@ pub fn list_input_devices() -> Vec<MicDevice> {
     }
 }
 
-/// A bounded queue of 512-sample float chunks, newest dropped when full.
+/// A bounded queue of audio blocks, newest dropped when full.
 pub struct AudioQueue {
     inner: Mutex<VecDeque<Vec<f32>>>,
     ready: Condvar,
     capacity: usize,
     dropped: AtomicBool,
-    high_water: AtomicBool,
 }
 
 impl AudioQueue {
@@ -59,45 +61,30 @@ impl AudioQueue {
             ready: Condvar::new(),
             capacity,
             dropped: AtomicBool::new(false),
-            high_water: AtomicBool::new(false),
         }
     }
 
     pub fn push_drop_newest(&self, chunk: Vec<f32>) {
         let mut queue = self.inner.lock().expect("audio queue poisoned");
-        let depth = queue.len();
-        if depth >= self.capacity * 3 / 4 && !self.high_water.swap(true, Ordering::SeqCst) {
-            log::warn!(
-                "VAD queue depth {depth}/{}: live transcription is falling behind",
-                self.capacity
-            );
-        } else if depth < self.capacity / 2 {
-            self.high_water.store(false, Ordering::SeqCst);
+        if queue.len() < self.capacity {
+            queue.push_back(chunk);
+            self.ready.notify_one();
+        } else if !self.dropped.swap(true, Ordering::SeqCst) {
+            log::warn!("VAD queue full — dropping audio from live transcription");
         }
-        if depth >= self.capacity {
-            if !self.dropped.swap(true, Ordering::SeqCst) {
-                log::warn!("VAD queue full — dropping audio from live transcription");
-            }
-            return;
-        }
-        queue.push_back(chunk);
-        self.ready.notify_one();
     }
 
     pub fn pop_timeout(&self, timeout: Duration) -> Option<Vec<f32>> {
-        let mut queue = self.inner.lock().expect("audio queue poisoned");
-        if queue.is_empty() {
-            let (guard, _) = self
-                .ready
-                .wait_timeout(queue, timeout)
-                .expect("audio queue poisoned");
-            queue = guard;
-        }
+        let queue = self.inner.lock().expect("audio queue poisoned");
+        let (mut queue, _) = self
+            .ready
+            .wait_timeout_while(queue, timeout, |queue| queue.is_empty())
+            .expect("audio queue poisoned");
         queue.pop_front()
     }
 
     pub fn try_pop(&self) -> Option<Vec<f32>> {
-        self.inner.lock().expect("audio queue poisoned").pop_front()
+        self.pop_timeout(Duration::ZERO)
     }
 
     /// Audio was lost because the reader fell a full queue behind.
@@ -106,74 +93,172 @@ impl AudioQueue {
     }
 }
 
-#[derive(Serialize)]
-struct Sidecar {
-    sample_rate: u32,
-    channels: u16,
-    bit_depth: u16,
-    samples_written: u64,
+/// Counters the microphone callback, the writer and the window share.
+#[derive(Default)]
+struct Meters {
+    stop: AtomicBool,
+    samples_written: AtomicU64,
+    pcm_drops: AtomicU64,
+    /// Bits of an `f32`.
+    peak: AtomicU32,
 }
 
-/// A running recording. Keeping the stream here also keeps the callback alive.
-pub struct MicRecorder {
-    stream: Option<Stream>,
-    vad_queue: Option<Arc<AudioQueue>>,
-    pcm_tx: Option<SyncSender<Vec<i16>>>,
-    writer: Option<std::thread::JoinHandle<()>>,
-    writer_error: Arc<std::sync::Mutex<Option<String>>>,
-    stop: Arc<AtomicBool>,
-    samples_written: Arc<AtomicU64>,
-    pcm_drops: Arc<AtomicU64>,
-    peak: Arc<AtomicU32>,
-    pcm_path: Option<PathBuf>,
-    json_path: Option<PathBuf>,
-    session_stem: Option<String>,
-    feed_vad: bool,
+/// The raw audio and the sidecar that describes it. Crash recovery finds the
+/// pair, so it is deleted only once the WAV is saved or nothing was recorded.
+struct RawAudio {
+    pcm: PathBuf,
+    json: PathBuf,
 }
 
-impl Default for MicRecorder {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl MicRecorder {
-    pub fn new() -> Self {
+impl RawAudio {
+    fn new(folder: &Path, stem: &str) -> Self {
         Self {
-            stream: None,
-            vad_queue: None,
-            pcm_tx: None,
-            writer: None,
-            writer_error: Arc::new(std::sync::Mutex::new(None)),
-            stop: Arc::new(AtomicBool::new(false)),
-            samples_written: Arc::new(AtomicU64::new(0)),
-            pcm_drops: Arc::new(AtomicU64::new(0)),
-            peak: Arc::new(AtomicU32::new(0)),
-            pcm_path: None,
-            json_path: None,
-            session_stem: None,
-            feed_vad: true,
+            pcm: folder.join(format!("{stem}.pcm")),
+            json: folder.join(format!("{stem}.json")),
         }
     }
 
+    /// The sidecar exists from the first second, so a crash or power loss
+    /// leaves a recoverable pair instead of an orphan PCM.
+    fn create(&self) -> std::io::Result<File> {
+        let file = File::create_new(&self.pcm)?;
+        self.describe(0);
+        Ok(file)
+    }
+
+    fn describe(&self, samples_written: u64) {
+        if let Err(e) = self.write_sidecar(samples_written) {
+            log::warn!("JSON sidecar write failed: {e}");
+        }
+    }
+
+    fn write_sidecar(&self, samples_written: u64) -> std::io::Result<()> {
+        let metadata = recorded(samples_written);
+        let temp = self
+            .json
+            .with_extension(format!("json.tmp-{}", std::process::id()));
+        let written = File::create(&temp).and_then(|mut file| {
+            serde_json::to_writer(&mut file, &metadata)?;
+            file.sync_all()
+        });
+        written
+            .and_then(|()| std::fs::rename(&temp, &self.json))
+            .inspect_err(|_| {
+                let _ = std::fs::remove_file(&temp);
+            })
+    }
+
+    fn delete(&self) {
+        let _ = std::fs::remove_file(&self.pcm);
+        let _ = std::fs::remove_file(&self.json);
+    }
+
+    /// Convert to WAV in `dest_dir`, or beside the raw audio when that fails.
+    /// `None` when nothing was recorded.
+    fn save(
+        &self,
+        writer: std::io::Result<()>,
+        samples_written: u64,
+        dest_dir: Option<&Path>,
+    ) -> Result<Option<PathBuf>> {
+        match (writer, samples_written) {
+            (Err(e), 0) => {
+                return Err(Error::Transcription(format!(
+                    "The raw audio could not be written: {e}"
+                )));
+            }
+            // Paused (or stopped) before a single sample was kept. An empty
+            // "recording" is not an error.
+            (Ok(()), 0) => {
+                self.delete();
+                log::info!("Recording stopped before any audio was captured");
+                return Ok(None);
+            }
+            // A partial WAV is better than none.
+            (Err(e), written) => log::warn!(
+                "PCM writer stopped after {written} samples ({e}); saving the partial recording"
+            ),
+            (Ok(()), _) => {}
+        }
+        let raw_dir = self.pcm.parent().unwrap_or(Path::new("."));
+        let wav = self.pcm.with_extension("wav");
+        let mut last_error = String::new();
+        for folder in [dest_dir, Some(raw_dir)].into_iter().flatten() {
+            let wav_path = folder.join(wav.file_name().unwrap_or_default());
+            let saved = std::fs::create_dir_all(folder)
+                .map_err(Error::from)
+                .and_then(|()| {
+                    recover_pcm_to_wav(&self.pcm, &recorded(samples_written), &wav_path)
+                });
+            match saved {
+                Ok(()) => {
+                    self.delete();
+                    log::info!("Recording saved: {}", wav_path.display());
+                    return Ok(Some(wav_path));
+                }
+                Err(e) => {
+                    log::error!("PCM→WAV conversion to {} failed: {e}", folder.display());
+                    last_error = format!("{}: {e}", folder.display());
+                }
+            }
+        }
+        // Never swallow the reason: the UI shows it, and the PCM/sidecar pair
+        // stays in the recordings folder so crash recovery can retry it.
+        Err(Error::Recovery(format!(
+            "The recording could not be converted to WAV. The raw audio is kept in {}.\nLast error: {last_error}",
+            raw_dir.display()
+        )))
+    }
+}
+
+fn recorded(samples_written: u64) -> RecordingMetadata {
+    RecordingMetadata {
+        sample_rate: PCM_SAMPLE_RATE,
+        channels: 1,
+        bit_depth: 16,
+        samples_written,
+    }
+}
+
+/// A running recording. Keeping the stream here also keeps the callback alive.
+struct Session {
+    stream: Stream,
+    writer: JoinHandle<std::io::Result<()>>,
+    meters: Arc<Meters>,
+    vad_queue: Option<Arc<AudioQueue>>,
+    raw: Arc<RawAudio>,
+    stem: String,
+}
+
+#[derive(Default)]
+pub struct MicRecorder(Option<Session>);
+
+impl MicRecorder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     pub fn vad_queue(&self) -> Option<Arc<AudioQueue>> {
-        self.vad_queue.clone()
+        self.0.as_ref()?.vad_queue.clone()
     }
 
     pub fn session_stem(&self) -> Option<String> {
-        self.session_stem.clone()
+        Some(self.0.as_ref()?.stem.clone())
     }
 
     /// Peak amplitude (0.0..=1.0) since the previous call, then reset.
     pub fn get_level(&self) -> f32 {
-        let bits = self.peak.swap(0, Ordering::SeqCst);
-        f32::from_bits(bits)
+        self.0.as_ref().map_or(0.0, |session| {
+            f32::from_bits(session.meters.peak.swap(0, Ordering::SeqCst))
+        })
     }
 
     /// Recorded duration in seconds. It follows the samples actually written,
     /// so it stops while capture is paused and always matches the WAV length.
     pub fn recorded_seconds(&self) -> f64 {
-        self.samples_written.load(Ordering::SeqCst) as f64 / PCM_SAMPLE_RATE as f64
+        self.0.as_ref().map_or(0.0, |session| {
+            session.meters.samples_written.load(Ordering::SeqCst) as f64 / PCM_SAMPLE_RATE as f64
+        })
     }
 
     /// Start capturing. `device_name == None` means the system default.
@@ -184,185 +269,57 @@ impl MicRecorder {
         feed_vad: bool,
         pause: PauseToken,
     ) -> Result<()> {
-        if self.stream.is_some() {
+        if self.0.is_some() {
             return Err(Error::Transcription(
                 "a recording is already running".into(),
             ));
         }
         std::fs::create_dir_all(output_dir)?;
-        let host = cpal::default_host();
-        let device = match device_name {
-            Some(name) => host
-                .input_devices()
-                .map_err(|e| Error::Transcription(format!("Could not list microphones: {e}")))?
-                .find(|d| {
-                    d.description()
-                        .map(|desc| desc.name() == name)
-                        .unwrap_or(false)
-                })
-                .ok_or_else(|| Error::Transcription(format!("Microphone not found: {name}")))?,
-            None => host
-                .default_input_device()
-                .ok_or_else(|| Error::Transcription("No microphone was found.".into()))?,
-        };
-
+        let device = find_device(device_name)?;
         let config = choose_config(&device)?;
-        let sample_rate = config.sample_rate() as u32;
-        let channels = config.channels() as usize;
 
-        let timestamp = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
-        let suffix = uuid::Uuid::new_v4().simple().to_string();
-        let stem = format!("recording_{timestamp}_{}", &suffix[..8]);
-        let pcm_path = output_dir.join(format!("{stem}.pcm"));
-        let json_path = output_dir.join(format!("{stem}.json"));
-
-        self.stop = Arc::new(AtomicBool::new(false));
-        self.samples_written = Arc::new(AtomicU64::new(0));
-        self.pcm_drops = Arc::new(AtomicU64::new(0));
-        self.peak = Arc::new(AtomicU32::new(0));
-        // A previous failed start can leave an error behind; it must not be
-        // reported against this recording.
-        *self.writer_error.lock().expect("writer error poisoned") = None;
-        self.pcm_path = Some(pcm_path.clone());
-        self.json_path = Some(json_path.clone());
-        self.session_stem = Some(stem);
-        self.feed_vad = feed_vad;
-
-        let (pcm_tx, pcm_rx) = mpsc::sync_channel::<Vec<i16>>(256);
-        let (ready_tx, ready_rx) = mpsc::sync_channel::<std::result::Result<(), String>>(1);
-        let samples_written = self.samples_written.clone();
-        let stop = self.stop.clone();
-        let writer_json = json_path.clone();
-        let pcm_for_writer = pcm_path.clone();
-        let writer_error = self.writer_error.clone();
-        let writer = std::thread::Builder::new()
-            .name("PCMWriter".into())
-            .spawn(move || {
-                writer_loop(
-                    pcm_rx,
-                    pcm_for_writer,
-                    writer_json,
-                    samples_written,
-                    stop,
-                    writer_error,
-                    ready_tx,
-                )
-            })
-            .map_err(|e| Error::Transcription(format!("Could not start PCM writer: {e}")))?;
+        let timestamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let stem = format!("recording_{timestamp}_{}", &id[..8]);
+        let raw = Arc::new(RawAudio::new(output_dir, &stem));
         // Do not open the microphone until the PCM file exists. A full or
         // read-only recordings folder must fail here, not after the meeting.
-        match ready_rx.recv_timeout(Duration::from_secs(5)) {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => {
-                self.stop.store(true, Ordering::SeqCst);
-                drop(pcm_tx);
-                let _ = writer.join();
-                let _ = std::fs::remove_file(&pcm_path);
-                let _ = std::fs::remove_file(&json_path);
-                return Err(Error::Transcription(format!(
-                    "The raw audio file could not be created: {error}"
-                )));
-            }
-            Err(_) => {
-                self.stop.store(true, Ordering::SeqCst);
-                drop(pcm_tx);
-                let _ = writer.join();
-                let _ = std::fs::remove_file(&pcm_path);
-                let _ = std::fs::remove_file(&json_path);
-                return Err(Error::Transcription(
-                    "The PCM writer did not start in time.".into(),
-                ));
-            }
-        }
+        let file = raw.create().map_err(|e| {
+            Error::Transcription(format!("The raw audio file could not be created: {e}"))
+        })?;
+        let meters = Arc::new(Meters::default());
+        let vad_queue = feed_vad.then(|| Arc::new(AudioQueue::new(VAD_QUEUE_CHUNKS)));
 
-        let vad_queue = if feed_vad {
-            Some(Arc::new(AudioQueue::new(VAD_QUEUE_CHUNKS)))
-        } else {
-            None
+        let (pcm_tx, pcm_rx) = mpsc::sync_channel(PCM_QUEUE_CHUNKS);
+        let capture = Capture {
+            resampler: (config.sample_rate() != VAD_SAMPLE_RATE)
+                .then(|| AntiAliasResampler::new(config.sample_rate(), VAD_SAMPLE_RATE)),
+            pcm_tx,
+            vad_queue: vad_queue.clone(),
+            meters: meters.clone(),
+            pause,
         };
-        let peak = self.peak.clone();
-        let pcm_drops = self.pcm_drops.clone();
-        let pcm_tx_for_callback = pcm_tx.clone();
-        let vad_for_callback = vad_queue.clone();
-        let pause_for_callback = pause.clone();
-
-        let mut resampler = (sample_rate != VAD_SAMPLE_RATE)
-            .then(|| AntiAliasResampler::new(sample_rate, VAD_SAMPLE_RATE));
-        let stream = build_stream(&device, &config, move |data| {
-            // Keep the device stream open (closing and reopening it could
-            // change the format or fail), but append nothing while paused.
-            if pause_for_callback.is_paused() {
-                peak.store(0, Ordering::Relaxed);
-                return;
-            }
-            let mut mono = Vec::with_capacity(data.len() / channels.max(1));
-            for frame in data.chunks(channels.max(1)) {
-                // A stereo interface may put the only active mic on either
-                // channel; average instead of taking channel 0.
-                mono.push(frame.iter().copied().sum::<f32>() / frame.len() as f32);
-            }
-            if let Some(resampler) = resampler.as_mut() {
-                mono = resampler.process(&mono);
-            }
-            let mut pcm = Vec::with_capacity(mono.len());
-            let mut vad = Vec::with_capacity(mono.len());
-            let mut local_peak = 0.0_f32;
-            for value in mono {
-                let clamped = value.clamp(-1.0, 1.0);
-                let sample = (clamped * 32768.0).clamp(-32768.0, 32767.0) as i16;
-                local_peak = local_peak.max((sample as i32).unsigned_abs() as f32 / 32768.0);
-                pcm.push(sample);
-                if vad_for_callback.is_some() {
-                    vad.push(sample as f32 / 32768.0);
-                }
-            }
-            if local_peak > 0.0 {
-                let _ = peak.fetch_max(local_peak.to_bits(), Ordering::Relaxed);
-            }
-            if !pcm.is_empty() {
-                match pcm_tx_for_callback.try_send(pcm) {
-                    Ok(()) => {}
-                    Err(mpsc::TrySendError::Full(_)) => {
-                        pcm_drops.fetch_add(1, Ordering::Relaxed);
-                    }
-                    Err(mpsc::TrySendError::Disconnected(_)) => {}
-                }
-            }
-            if let (Some(queue), true) = (&vad_for_callback, !vad.is_empty()) {
-                queue.push_drop_newest(vad);
-            }
+        let started = open_stream(&device, &config, capture).and_then(|stream| {
+            stream.play().map_err(|e| {
+                Error::Transcription(format!("Could not start the microphone: {e}"))
+            })?;
+            let (raw, meters) = (raw.clone(), meters.clone());
+            let writer = std::thread::Builder::new()
+                .name("PCMWriter".into())
+                .spawn(move || write_pcm(file, &pcm_rx, &raw, &meters))
+                .map_err(|e| Error::Transcription(format!("Could not start PCM writer: {e}")))?;
+            Ok((stream, writer))
         });
-
-        let stream = match stream {
-            Ok(stream) => stream,
-            Err(e) => {
-                // The callback (and its sender) is gone, but the local sender
-                // is still alive: without dropping it, `join` waits forever.
-                drop(pcm_tx);
-                self.stop.store(true, Ordering::SeqCst);
-                let _ = writer.join();
-                let _ = std::fs::remove_file(&pcm_path);
-                let _ = std::fs::remove_file(&json_path);
-                return Err(e);
-            }
-        };
-        if let Err(e) = stream.play() {
-            drop(stream);
-            drop(pcm_tx);
-            self.stop.store(true, Ordering::SeqCst);
-            let _ = writer.join();
-            let _ = std::fs::remove_file(&pcm_path);
-            let _ = std::fs::remove_file(&json_path);
-            return Err(Error::Transcription(format!(
-                "Could not start the microphone: {e}"
-            )));
-        }
-
-        self.stream = Some(stream);
-        self.vad_queue = vad_queue;
-        self.pcm_tx = Some(pcm_tx);
-        self.writer = Some(writer);
-        log::info!("MicRecorder started: {}", pcm_path.display());
+        let (stream, writer) = started.inspect_err(|_| raw.delete())?;
+        log::info!("MicRecorder started: {}", raw.pcm.display());
+        self.0 = Some(Session {
+            stream,
+            writer,
+            meters,
+            vad_queue,
+            raw,
+            stem,
+        });
         Ok(())
     }
 
@@ -373,438 +330,220 @@ impl MicRecorder {
         convert_to_wav: bool,
         dest_dir: Option<&Path>,
     ) -> Result<Option<PathBuf>> {
-        if let Some(stream) = self.stream.take() {
-            let _ = stream.pause();
-            drop(stream);
-        }
-        self.stop.store(true, Ordering::SeqCst);
-        self.pcm_tx.take();
-        if let Some(writer) = self.writer.take() {
-            let _ = writer.join();
-        }
-        let drops = self.pcm_drops.load(Ordering::Relaxed);
+        let Some(session) = self.0.take() else {
+            return Ok(None);
+        };
+        let _ = session.stream.pause();
+        drop(session.stream);
+        session.meters.stop.store(true, Ordering::SeqCst);
+        let writer = session
+            .writer
+            .join()
+            .unwrap_or_else(|_| Err(std::io::Error::other("the writer stopped unexpectedly")));
+        let drops = session.meters.pcm_drops.load(Ordering::Relaxed);
         if drops > 0 {
             log::warn!(
                 "PCM writer queue was full for {drops} audio block(s); the recording may have small gaps"
             );
         }
-        if let Some(error) = self
-            .writer_error
-            .lock()
-            .expect("writer error poisoned")
-            .take()
-        {
-            let written = self.samples_written.load(Ordering::SeqCst);
-            if written == 0 {
-                return Err(Error::Transcription(format!(
-                    "The raw audio could not be written: {error}"
-                )));
-            }
-            // Keep the valid part of the recording: a partial WAV is better
-            // than none.
-            log::warn!(
-                "PCM writer stopped after {written} samples ({error}); saving the partial recording"
-            );
-        }
         if !convert_to_wav {
             return Ok(None);
         }
-        let written = self.samples_written.load(Ordering::SeqCst);
-        let Some(pcm_path) = self.pcm_path.clone() else {
-            return Ok(None);
-        };
-        let Some(json_path) = self.json_path.clone() else {
-            return Ok(None);
-        };
-        if written == 0 {
-            // Paused (or stopped) before a single sample was kept. There is
-            // nothing to convert, and an empty "recording" is not an error.
-            let _ = std::fs::remove_file(&pcm_path);
-            let _ = std::fs::remove_file(&json_path);
-            log::info!("Recording stopped before any audio was captured");
-            return Ok(None);
-        }
-        let metadata = RecordingMetadata {
-            sample_rate: PCM_SAMPLE_RATE,
-            channels: 1,
-            bit_depth: 16,
-            samples_written: written,
-        };
-        let wav_name = pcm_path
-            .with_extension("wav")
-            .file_name()
-            .unwrap_or_default()
-            .to_owned();
-        let mut folders: Vec<PathBuf> = Vec::new();
-        if let Some(dest) = dest_dir
-            && dest != pcm_path.parent().unwrap_or(Path::new("."))
-        {
-            folders.push(dest.to_path_buf());
-        }
-        folders.push(pcm_path.parent().unwrap_or(Path::new(".")).to_path_buf());
-        let mut last_error: Option<String> = None;
-        for folder in folders {
-            let wav_path = folder.join(&wav_name);
-            if let Err(e) = std::fs::create_dir_all(&folder) {
-                log::error!("Recording folder {} is unusable: {e}", folder.display());
-                last_error = Some(format!("{}: {e}", folder.display()));
-                continue;
-            }
-            match recover_pcm_to_wav(&pcm_path, &metadata, &wav_path) {
-                Ok(()) => {
-                    let _ = std::fs::remove_file(&pcm_path);
-                    let _ = std::fs::remove_file(&json_path);
-                    log::info!("Recording saved: {}", wav_path.display());
-                    return Ok(Some(wav_path));
-                }
-                Err(e) => {
-                    log::error!("PCM→WAV conversion to {} failed: {e}", folder.display());
-                    last_error = Some(format!("{}: {e}", folder.display()));
-                }
-            }
-        }
-        // Never swallow the reason: the UI shows it, and the PCM/sidecar pair
-        // stays in the recordings folder so crash recovery can retry it.
-        Err(Error::Recovery(format!(
-            "The recording could not be converted to WAV. The raw audio is kept in {}.{}",
-            pcm_path
-                .parent()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default(),
-            last_error
-                .map(|e| format!("\nLast error: {e}"))
-                .unwrap_or_default()
-        )))
+        let written = session.meters.samples_written.load(Ordering::SeqCst);
+        session.raw.save(writer, written, dest_dir)
     }
 }
 
-fn supported_format(format: SampleFormat) -> bool {
-    matches!(
-        format,
-        SampleFormat::F32
-            | SampleFormat::F64
-            | SampleFormat::I8
-            | SampleFormat::U8
-            | SampleFormat::I16
-            | SampleFormat::U16
-            | SampleFormat::I24
-            | SampleFormat::U24
-            | SampleFormat::I32
-            | SampleFormat::U32
-            | SampleFormat::I64
-            | SampleFormat::U64
-    )
+fn find_device(name: Option<&str>) -> Result<cpal::Device> {
+    let host = cpal::default_host();
+    let Some(name) = name else {
+        return host
+            .default_input_device()
+            .ok_or_else(|| Error::Transcription("No microphone was found.".into()));
+    };
+    host.input_devices()
+        .map_err(|e| Error::Transcription(format!("Could not list microphones: {e}")))?
+        .find(|device| device.description().is_ok_and(|found| found.name() == name))
+        .ok_or_else(|| Error::Transcription(format!("Microphone not found: {name}")))
 }
 
-fn format_rank(format: SampleFormat) -> u8 {
+/// The order of preference, or `None` for a format [`open_stream`] cannot read.
+fn format_rank(format: SampleFormat) -> Option<u8> {
     match format {
-        SampleFormat::F32 => 0,
-        SampleFormat::I16 => 1,
-        SampleFormat::I24 => 2,
-        SampleFormat::I32 => 3,
-        SampleFormat::F64 => 4,
-        _ => 5,
+        SampleFormat::F32 => Some(0),
+        SampleFormat::I16 => Some(1),
+        SampleFormat::I24 => Some(2),
+        SampleFormat::I32 => Some(3),
+        SampleFormat::F64 => Some(4),
+        SampleFormat::I8
+        | SampleFormat::U8
+        | SampleFormat::U16
+        | SampleFormat::U24
+        | SampleFormat::U32
+        | SampleFormat::I64
+        | SampleFormat::U64 => Some(5),
+        _ => None,
     }
 }
 
 fn choose_config(device: &cpal::Device) -> Result<cpal::SupportedStreamConfig> {
-    let mut best: Option<((u8, u8, u8, u32), cpal::SupportedStreamConfig)> = None;
-    if let Ok(ranges) = device.supported_input_configs() {
-        for range in ranges {
-            if range.channels() < 1 || !supported_format(range.sample_format()) {
-                continue;
-            }
-            let min = range.min_sample_rate();
-            let max = range.max_sample_rate();
+    device
+        .supported_input_configs()
+        .into_iter()
+        .flatten()
+        .filter(|range| range.channels() > 0)
+        .filter_map(|range| {
+            let rank = format_rank(range.sample_format())?;
             // Prefer the native 16 kHz stream. Otherwise use 48 kHz rather
             // than whichever range happened to be enumerated first.
-            let rate = if min <= VAD_SAMPLE_RATE && max >= VAD_SAMPLE_RATE {
-                VAD_SAMPLE_RATE
-            } else if min <= 48_000 && max >= 48_000 {
-                48_000
-            } else {
-                max.min(96_000)
-            };
-            let Some(config) = range.try_with_sample_rate(rate) else {
-                continue;
-            };
-            let score = (
-                u8::from(rate != VAD_SAMPLE_RATE),
-                u8::from(config.channels() != 1),
-                format_rank(config.sample_format()),
-                rate,
-            );
-            if best.as_ref().is_none_or(|(current, _)| score < *current) {
-                best = Some((score, config));
-            }
+            let rates = range.min_sample_rate()..=range.max_sample_rate();
+            let rate = [VAD_SAMPLE_RATE, 48_000]
+                .into_iter()
+                .find(|rate| rates.contains(rate))
+                .unwrap_or_else(|| range.max_sample_rate().min(96_000));
+            let config = range.try_with_sample_rate(rate)?;
+            let score = (rate != VAD_SAMPLE_RATE, config.channels() != 1, rank, rate);
+            Some((score, config))
+        })
+        .min_by_key(|(score, _)| *score)
+        .map_or_else(
+            || {
+                device.default_input_config().map_err(|e| {
+                    Error::Transcription(format!("Could not open the microphone: {e}"))
+                })
+            },
+            |(_, config)| Ok(config),
+        )
+}
+
+/// What the microphone callback does with each block of audio.
+struct Capture {
+    resampler: Option<AntiAliasResampler>,
+    pcm_tx: mpsc::SyncSender<Vec<i16>>,
+    vad_queue: Option<Arc<AudioQueue>>,
+    meters: Arc<Meters>,
+    pause: PauseToken,
+}
+
+impl Capture {
+    fn take<T>(&mut self, data: &[T], channels: usize)
+    where
+        T: Sample,
+        f32: FromSample<T>,
+    {
+        // Keep the device stream open (closing and reopening it could change
+        // the format or fail), but append nothing while paused.
+        if self.pause.is_paused() {
+            self.meters.peak.store(0, Ordering::Relaxed);
+            return;
+        }
+        // A stereo interface may put the only active mic on either channel;
+        // average instead of taking channel 0.
+        let mut mono: Vec<f32> = data
+            .chunks(channels)
+            .map(|frame| {
+                frame.iter().map(|v| f32::from_sample(*v)).sum::<f32>() / frame.len() as f32
+            })
+            .collect();
+        if let Some(resampler) = &mut self.resampler {
+            mono = resampler.process(&mono);
+        }
+        if mono.is_empty() {
+            return;
+        }
+        // The cast stops at the ends of the range by itself.
+        let pcm: Vec<i16> = mono.iter().map(|value| (value * 32768.0) as i16).collect();
+        let level = pcm.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0) as f32 / 32768.0;
+        self.meters
+            .peak
+            .fetch_max(level.to_bits(), Ordering::Relaxed);
+        if let Some(queue) = &self.vad_queue {
+            queue.push_drop_newest(pcm.iter().map(|v| *v as f32 / 32768.0).collect());
+        }
+        if let Err(TrySendError::Full(_)) = self.pcm_tx.try_send(pcm) {
+            self.meters.pcm_drops.fetch_add(1, Ordering::Relaxed);
         }
     }
-    if let Some((_, config)) = best {
-        return Ok(config);
+}
+
+fn open_stream(
+    device: &cpal::Device,
+    supported: &cpal::SupportedStreamConfig,
+    capture: Capture,
+) -> Result<Stream> {
+    let config = supported.config();
+    match supported.sample_format() {
+        SampleFormat::F32 => open::<f32>(device, config, capture),
+        SampleFormat::F64 => open::<f64>(device, config, capture),
+        SampleFormat::I8 => open::<i8>(device, config, capture),
+        SampleFormat::U8 => open::<u8>(device, config, capture),
+        SampleFormat::I16 => open::<i16>(device, config, capture),
+        SampleFormat::U16 => open::<u16>(device, config, capture),
+        SampleFormat::I24 => open::<cpal::I24>(device, config, capture),
+        SampleFormat::U24 => open::<cpal::U24>(device, config, capture),
+        SampleFormat::I32 => open::<i32>(device, config, capture),
+        SampleFormat::U32 => open::<u32>(device, config, capture),
+        SampleFormat::I64 => open::<i64>(device, config, capture),
+        SampleFormat::U64 => open::<u64>(device, config, capture),
+        other => Err(Error::Transcription(format!(
+            "unsupported microphone sample format: {other:?}"
+        ))),
     }
+}
+
+fn open<T>(device: &cpal::Device, config: StreamConfig, mut capture: Capture) -> Result<Stream>
+where
+    T: SizedSample,
+    f32: FromSample<T>,
+{
+    let channels = usize::from(config.channels).max(1);
     device
-        .default_input_config()
+        .build_input_stream(
+            config,
+            move |data: &[T], _| capture.take(data, channels),
+            |e| log::warn!("microphone stream error: {e}"),
+            None,
+        )
         .map_err(|e| Error::Transcription(format!("Could not open the microphone: {e}")))
 }
 
-fn build_stream(
-    device: &cpal::Device,
-    supported: &cpal::SupportedStreamConfig,
-    mut on_samples: impl FnMut(&[f32]) + Send + 'static,
-) -> Result<Stream> {
-    let config = supported.config();
-    let sample_format = supported.sample_format();
-    let err_fn = |e| log::warn!("microphone stream error: {e}");
-    let stream = match sample_format {
-        SampleFormat::F32 => device.build_input_stream(
-            config,
-            move |data: &[f32], _| on_samples(data),
-            err_fn,
-            None,
-        ),
-        SampleFormat::I16 => device.build_input_stream(
-            config,
-            move |data: &[i16], _| {
-                let converted: Vec<f32> = data.iter().map(|v| *v as f32 / 32768.0).collect();
-                on_samples(&converted)
-            },
-            err_fn,
-            None,
-        ),
-        SampleFormat::U16 => device.build_input_stream(
-            config,
-            move |data: &[u16], _| {
-                let converted: Vec<f32> = data
-                    .iter()
-                    .map(|v| (*v as f32 - 32768.0) / 32768.0)
-                    .collect();
-                on_samples(&converted)
-            },
-            err_fn,
-            None,
-        ),
-        SampleFormat::I32 => device.build_input_stream(
-            config,
-            move |data: &[i32], _| {
-                let converted: Vec<f32> =
-                    data.iter().map(|v| *v as f32 / 2_147_483_648.0).collect();
-                on_samples(&converted)
-            },
-            err_fn,
-            None,
-        ),
-        SampleFormat::I8 => device.build_input_stream(
-            config,
-            move |data: &[i8], _| {
-                let converted: Vec<f32> = data.iter().map(|v| *v as f32 / 128.0).collect();
-                on_samples(&converted)
-            },
-            err_fn,
-            None,
-        ),
-        SampleFormat::U8 => device.build_input_stream(
-            config,
-            move |data: &[u8], _| {
-                let converted: Vec<f32> =
-                    data.iter().map(|v| (*v as f32 - 128.0) / 128.0).collect();
-                on_samples(&converted)
-            },
-            err_fn,
-            None,
-        ),
-        SampleFormat::I24 => device.build_input_stream(
-            config,
-            move |data: &[cpal::I24], _| {
-                let converted: Vec<f32> = data.iter().map(|v| f32::from_sample(*v)).collect();
-                on_samples(&converted)
-            },
-            err_fn,
-            None,
-        ),
-        SampleFormat::U24 => device.build_input_stream(
-            config,
-            move |data: &[cpal::U24], _| {
-                let converted: Vec<f32> = data.iter().map(|v| f32::from_sample(*v)).collect();
-                on_samples(&converted)
-            },
-            err_fn,
-            None,
-        ),
-        SampleFormat::I64 => device.build_input_stream(
-            config,
-            move |data: &[i64], _| {
-                let converted: Vec<f32> = data
-                    .iter()
-                    .map(|v| *v as f32 / 9_223_372_036_854_775_808.0)
-                    .collect();
-                on_samples(&converted)
-            },
-            err_fn,
-            None,
-        ),
-        SampleFormat::U32 => device.build_input_stream(
-            config,
-            move |data: &[u32], _| {
-                let converted: Vec<f32> = data
-                    .iter()
-                    .map(|v| ((*v as f64 - 2_147_483_648.0) / 2_147_483_648.0) as f32)
-                    .collect();
-                on_samples(&converted)
-            },
-            err_fn,
-            None,
-        ),
-        SampleFormat::U64 => device.build_input_stream(
-            config,
-            move |data: &[u64], _| {
-                let converted: Vec<f32> = data
-                    .iter()
-                    .map(|v| {
-                        ((*v as f64 - 9_223_372_036_854_775_808.0) / 9_223_372_036_854_775_808.0)
-                            as f32
-                    })
-                    .collect();
-                on_samples(&converted)
-            },
-            err_fn,
-            None,
-        ),
-        SampleFormat::F64 => device.build_input_stream(
-            config,
-            move |data: &[f64], _| {
-                let converted: Vec<f32> = data.iter().map(|v| *v as f32).collect();
-                on_samples(&converted)
-            },
-            err_fn,
-            None,
-        ),
-        other => {
-            return Err(Error::Transcription(format!(
-                "unsupported microphone sample format: {other:?}"
-            )));
-        }
+fn write_pcm(
+    mut file: File,
+    rx: &Receiver<Vec<i16>>,
+    raw: &RawAudio,
+    meters: &Meters,
+) -> std::io::Result<()> {
+    let sync = |file: &File| {
+        let _ = file.sync_data();
+        raw.describe(meters.samples_written.load(Ordering::SeqCst));
     };
-    stream.map_err(|e| Error::Transcription(format!("Could not open the microphone: {e}")))
+    let chunks = std::iter::from_fn(|| next_chunk(rx, &meters.stop));
+    for (chunk, count) in chunks.zip(1_usize..) {
+        let bytes: Vec<u8> = chunk.iter().flat_map(|v| v.to_le_bytes()).collect();
+        file.write_all(&bytes)
+            .inspect_err(|e| log::error!("PCM writer error: {e}"))?;
+        meters
+            .samples_written
+            .fetch_add(chunk.len() as u64, Ordering::SeqCst);
+        if count.is_multiple_of(FSYNC_EVERY) {
+            sync(&file);
+        }
+    }
+    sync(&file);
+    Ok(())
 }
 
-fn writer_loop(
-    rx: Receiver<Vec<i16>>,
-    pcm_path: PathBuf,
-    json_path: PathBuf,
-    samples_written: Arc<AtomicU64>,
-    stop: Arc<AtomicBool>,
-    error_slot: Arc<std::sync::Mutex<Option<String>>>,
-    ready: SyncSender<std::result::Result<(), String>>,
-) {
-    use std::io::Write;
-    let file = std::fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&pcm_path);
-    let mut file = match file {
-        Ok(file) => file,
-        Err(e) => {
-            log::error!("PCM writer error: {e}");
-            if let Ok(mut slot) = error_slot.lock() {
-                *slot = Some(e.to_string());
-            }
-            let _ = ready.send(Err(e.to_string()));
-            return;
-        }
-    };
-    // Make the sidecar exist from the first second, so a crash or power loss
-    // leaves a recoverable pair instead of an orphan PCM.
-    write_sidecar(&json_path, 0);
-    if ready.send(Ok(())).is_err() {
-        return;
-    }
-    let mut chunks = 0_u64;
+/// The next block, or `None` once the recording has stopped and every block
+/// is out. The flag ends it even if the driver never lets go of the callback.
+fn next_chunk(rx: &Receiver<Vec<i16>>, stop: &AtomicBool) -> Option<Vec<i16>> {
     loop {
+        // Read before the wait, so a block sent just before Stop is not missed.
+        let stopping = stop.load(Ordering::SeqCst);
         match rx.recv_timeout(Duration::from_millis(200)) {
-            Ok(chunk) => {
-                if let Err(e) = write_pcm_chunk(&mut file, &chunk) {
-                    record_writer_error(&error_slot, &e);
-                    return;
-                }
-                let total = samples_written.fetch_add(chunk.len() as u64, Ordering::SeqCst)
-                    + chunk.len() as u64;
-                chunks += 1;
-                if chunks.is_multiple_of(FSYNC_EVERY) {
-                    let _ = file.flush();
-                    let _ = file.sync_data();
-                    write_sidecar(&json_path, total);
-                }
-            }
-            Err(RecvTimeoutError::Timeout) => {
-                if stop.load(Ordering::SeqCst) {
-                    while let Ok(chunk) = rx.try_recv() {
-                        if let Err(e) = write_pcm_chunk(&mut file, &chunk) {
-                            record_writer_error(&error_slot, &e);
-                            return;
-                        }
-                        samples_written.fetch_add(chunk.len() as u64, Ordering::SeqCst);
-                    }
-                    break;
-                }
-            }
-            Err(RecvTimeoutError::Disconnected) => {
-                while let Ok(chunk) = rx.try_recv() {
-                    if let Err(e) = write_pcm_chunk(&mut file, &chunk) {
-                        record_writer_error(&error_slot, &e);
-                        return;
-                    }
-                    samples_written.fetch_add(chunk.len() as u64, Ordering::SeqCst);
-                }
-                break;
-            }
+            Ok(chunk) => return Some(chunk),
+            Err(RecvTimeoutError::Timeout) if !stopping => {}
+            Err(_) => return None,
         }
-    }
-    let total = samples_written.load(Ordering::SeqCst);
-    let _ = file.flush();
-    let _ = file.sync_data();
-    write_sidecar(&json_path, total);
-}
-
-fn write_pcm_chunk(file: &mut std::fs::File, chunk: &[i16]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut bytes = Vec::with_capacity(chunk.len() * 2);
-    for sample in chunk {
-        bytes.extend_from_slice(&sample.to_le_bytes());
-    }
-    file.write_all(&bytes)
-}
-
-fn record_writer_error(error_slot: &std::sync::Mutex<Option<String>>, error: &std::io::Error) {
-    log::error!("PCM writer error: {error}");
-    if let Ok(mut slot) = error_slot.lock() {
-        *slot = Some(error.to_string());
-    }
-}
-
-fn write_sidecar(json_path: &Path, samples_written: u64) {
-    let sidecar = Sidecar {
-        sample_rate: PCM_SAMPLE_RATE,
-        channels: 1,
-        bit_depth: 16,
-        samples_written,
-    };
-    let Ok(text) = serde_json::to_string(&sidecar) else {
-        return;
-    };
-    let tmp = json_path.with_extension(format!("json.tmp-{}", std::process::id()));
-    let result = (|| -> std::io::Result<()> {
-        use std::io::Write;
-        let mut file = std::fs::File::create(&tmp)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-        drop(file);
-        // Windows rename does not replace an existing file.
-        let _ = std::fs::remove_file(json_path);
-        std::fs::rename(&tmp, json_path)
-    })();
-    if let Err(e) = result {
-        let _ = std::fs::remove_file(&tmp);
-        log::warn!("JSON sidecar write failed: {e}");
     }
 }
 
