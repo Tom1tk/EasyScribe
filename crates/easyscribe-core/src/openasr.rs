@@ -122,17 +122,7 @@ pub fn transcribe_file(
     reporter: &Arc<dyn Reporter>,
 ) -> Result<Vec<Segment>> {
     cancel.check()?;
-    let missing = paths.validate_models();
-    if !missing.is_empty() {
-        return Err(Error::ModelNotFound(missing.join("\n")));
-    }
-    let rate = crate::audio::wav_sample_rate(audio_path)
-        .map_err(|e| Error::Transcription(format!("Could not load audio: {e}")))?;
-    if rate as usize != RATE {
-        return Err(Error::Transcription(format!(
-            "The speech model needs 16 kHz audio, got {rate} Hz"
-        )));
-    }
+    check_input(paths, audio_path)?;
     reporter.log("[Transcribe] Checking for speech…");
     let pieces = find_pieces(paths, audio_path, cancel)?;
     if pieces.is_empty() {
@@ -141,6 +131,44 @@ pub fn transcribe_file(
         return Ok(Vec::new());
     }
 
+    let work = WorkDir::new(paths)?;
+    write_pieces(audio_path, &pieces, &work.0.join("in"), cancel)?;
+    wait_for_warm_up(cancel, reporter)?;
+    let device = choose_device(paths, &work.0, cancel, reporter)?;
+    reporter.log(&format!("[Transcribe] {ENGINE_LABEL} on {device}"));
+    match run(paths, &work.0, &pieces, &device, cancel, reporter) {
+        Err(error) if device != Device::Processor && !matches!(error, Error::Cancelled) => {
+            log::warn!("The graphics card failed: {error}");
+            reporter.log("[Transcribe] The graphics card failed. Using the processor…");
+            let out = work.0.join("out");
+            std::fs::remove_dir_all(&out)?;
+            std::fs::create_dir(&out)?;
+            run(
+                paths,
+                &work.0,
+                &pieces,
+                &Device::Processor,
+                cancel,
+                reporter,
+            )?;
+        }
+        result => result?,
+    }
+    read_segments(&work.0.join("out"), &pieces)
+}
+
+fn check_input(paths: &Paths, audio_path: &Path) -> Result<()> {
+    let missing = paths.validate_models();
+    if !missing.is_empty() {
+        return Err(Error::ModelNotFound(missing.join("\n")));
+    }
+    let rate = crate::audio::wav_sample_rate(audio_path)
+        .map_err(|e| Error::Transcription(format!("Could not load audio: {e}")))?;
+    if rate != VAD_SAMPLE_RATE {
+        return Err(Error::Transcription(format!(
+            "The speech model needs 16 kHz audio, got {rate} Hz"
+        )));
+    }
     // The pieces are a second copy of the audio.
     let needed = std::fs::metadata(audio_path)?.len();
     if crate::outputs::free_space(&paths.temp_dir).is_some_and(|free| free < needed) {
@@ -149,46 +177,27 @@ pub fn transcribe_file(
             needed.div_ceil(1024 * 1024)
         )));
     }
-    let work = WorkDir::new(paths)?;
-    write_pieces(audio_path, &pieces, &work.0.join("in"), cancel)?;
-    wait_for_warm_up(cancel, reporter)?;
-    let device = choose_device(paths, &work.0, cancel, reporter)?;
-    reporter.log(&format!("[Transcribe] {ENGINE_LABEL} on {device}"));
-    if device != Device::Processor {
-        match run(paths, &work.0, &pieces, &device, cancel, reporter) {
-            Err(Error::Cancelled) => return Err(Error::Cancelled),
-            Err(error) => {
-                log::warn!("The graphics card failed: {error}");
-                reporter.log("[Transcribe] The graphics card failed. Using the processor…");
-                std::fs::remove_dir_all(work.0.join("out"))?;
-                std::fs::create_dir(work.0.join("out"))?;
-                run(
-                    paths,
-                    &work.0,
-                    &pieces,
-                    &Device::Processor,
-                    cancel,
-                    reporter,
-                )?;
-            }
-            Ok(()) => {}
-        }
-    } else {
-        run(paths, &work.0, &pieces, &device, cancel, reporter)?;
-    }
+    Ok(())
+}
 
+/// The text of every piece, in order.
+fn read_segments(out: &Path, pieces: &[Piece]) -> Result<Vec<Segment>> {
     let mut segments = Vec::new();
     for (index, piece) in pieces.iter().enumerate() {
-        let text = std::fs::read_to_string(work.0.join(format!("out/{index:06}.wav.txt")))
-            .map_err(|e| {
-                Error::Transcription(format!(
-                    "The speech model returned nothing for the part at {}: {e}",
-                    crate::ffmpeg::fmt_duration(piece.audio.0 as f64 / RATE as f64)
-                ))
-            })?;
+        let text = std::fs::read_to_string(text_file(out, index)).map_err(|e| {
+            Error::Transcription(format!(
+                "The speech model returned nothing for the part at {}: {e}",
+                crate::ffmpeg::fmt_duration(piece.audio.0 as f64 / RATE as f64)
+            ))
+        })?;
         segments.extend(split_at_pauses(text.trim(), &piece.speech));
     }
     Ok(add_opening_quotes(segments))
+}
+
+/// Where the speech program writes the text of `in/<index>.wav`.
+fn text_file(out: &Path, index: usize) -> PathBuf {
+    out.join(format!("{index:06}.wav.txt"))
 }
 
 /// The model sometimes writes only the closing mark of a quotation. The opening
@@ -528,7 +537,7 @@ fn run(
             lines.push(line);
         }
         // Pieces are decoded in order, one text file each.
-        while done < pieces.len() && out.join(format!("{done:06}.wav.txt")).is_file() {
+        while done < pieces.len() && text_file(&out, done).is_file() {
             done += 1;
             if done == 1 {
                 reporter.log("[Transcribe] First part done");

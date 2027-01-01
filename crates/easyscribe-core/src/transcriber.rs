@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::audio::wav_duration;
-use crate::diarizer::{DiarizationEngine, SpeakerNaming, SpeakerPreview, diarize_in_child};
+use crate::diarizer::{SpeakerNaming, SpeakerPreview, diarize_in_child, save_measured_speed};
 use crate::ffmpeg::fmt_duration;
 use crate::model::{Segment, Status};
 use crate::report::CancelToken;
@@ -153,7 +153,6 @@ pub fn speaker_transcript(
     naming: Option<&dyn SpeakerNaming>,
 ) -> Result<String> {
     reporter.status(Status::IdentifyingSpeakers);
-    let engine = DiarizationEngine::new(paths.clone());
     let (turns, compute_seconds) = diarize_in_child(paths, audio_path, cancel, reporter.clone())?;
     // An empty result is a valid "one unnamed speaker" case:
     // assign_speakers falls back to SPEAKER_00 and the labelled
@@ -161,7 +160,7 @@ pub fn speaker_transcript(
     // Only the native compute time feeds the speed estimate. Process start,
     // model loading and WAV decoding are fixed costs the estimate models
     // separately via START_SECONDS.
-    engine.save_measured_speed(audio_path, raw_segments, compute_seconds);
+    save_measured_speed(paths, audio_path, raw_segments, compute_seconds);
     let assigned = assign_speakers(raw_segments, &turns);
 
     let mut speaker_map: std::collections::HashMap<String, String> =

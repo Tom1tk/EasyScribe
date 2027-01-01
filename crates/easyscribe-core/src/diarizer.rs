@@ -21,170 +21,99 @@ pub const SEC_PER_AUDIO_SEC: f64 = 0.045;
 pub const SEC_PER_SPEECH_SEC: f64 = 0.165;
 pub const START_SECONDS: f64 = 3.0;
 
-#[derive(Debug, Clone)]
-pub struct DiarizationEngine {
-    paths: Paths,
+/// Rough time to find the speakers, adjusted by this PC's measured speed.
+pub fn estimate_seconds(paths: &Paths, audio_sec: f64, speech_sec: Option<f64>) -> f64 {
+    let settings = Settings::load(&paths.settings_file);
+    model_seconds(audio_sec, speech_sec) * settings.load_speaker_speed().unwrap_or(1.0)
 }
 
-impl DiarizationEngine {
-    pub fn new(paths: Paths) -> Self {
-        Self { paths }
+/// Learn this PC's speed from a finished run (moving average).
+pub fn save_measured_speed(paths: &Paths, audio_path: &Path, segments: &[Segment], took_sec: f64) {
+    let Ok(duration) = wav_duration(audio_path) else {
+        return;
+    };
+    let expected = model_seconds(duration, Some(speech_seconds(segments)));
+    let factor = (took_sec / expected).clamp(0.2, 5.0);
+    let mut settings = Settings::load(&paths.settings_file);
+    let value = settings
+        .load_speaker_speed()
+        .map_or(factor, |previous| (previous + factor) / 2.0);
+    if let Err(error) = settings.save_speaker_speed(value) {
+        log::warn!("Could not save the speaker speed: {error}");
     }
+}
 
-    pub fn is_available(&self) -> bool {
-        self.paths.diarization_available()
+/// Find the turns in a 16 kHz mono WAV, and the seconds the engine took. Only
+/// the worker process calls this.
+fn diarize(
+    paths: &Paths,
+    audio_path: &Path,
+    reporter: Arc<dyn Reporter>,
+) -> Result<(Vec<Turn>, f64)> {
+    if !paths.diarization_available() {
+        return Err(Error::Diarization("The speaker models are missing.".into()));
     }
+    let unreadable = |e| Error::Diarization(format!("Could not load audio for diarization: {e}"));
+    let duration = wav_duration(audio_path).map_err(unreadable)?;
+    reporter.log(&format!(
+        "[Diarize] Estimated wait: {} for {} of audio (rough estimate). Please wait…",
+        fmt_estimate(estimate_seconds(paths, duration, None)),
+        fmt_duration(duration)
+    ));
+    reporter.log("[Diarize] Finding the parts with speech…");
+    let (samples, _) = load_wav_float32(audio_path).map_err(unreadable)?;
+    let config = DiarizeConfig {
+        num_clusters: -1,
+        threshold: 0.5,
+        min_duration_on: 0.3,
+        min_duration_off: 0.5,
+        provider: "cpu".into(),
+        num_threads: crate::config::num_threads() as i32,
+    };
+    let mut engine = LocalDiarizer::new(&paths.separator_model, &paths.embedding_model, config)?;
 
-    /// Rough time to find the speakers, adjusted by this PC's measured speed.
-    pub fn estimate_seconds(&self, audio_sec: f64, speech_sec: Option<f64>) -> f64 {
-        let settings = Settings::load(&self.paths.settings_file);
-        model_seconds(audio_sec, speech_sec) * settings.load_speaker_speed().unwrap_or(1.0)
-    }
-
-    /// Learn this PC's speed from a finished run (moving average).
-    pub fn save_measured_speed(&self, audio_path: &Path, segments: &[Segment], took_sec: f64) {
-        let Ok(duration) = wav_duration(audio_path) else {
-            return;
-        };
-        let expected = model_seconds(duration, Some(speech_seconds(segments)));
-        if expected <= 0.0 {
-            return;
-        }
-        let factor = (took_sec / expected).clamp(0.2, 5.0);
-        let mut settings = Settings::load(&self.paths.settings_file);
-        let previous = settings.load_speaker_speed();
-        let value = previous.map(|p| (p + factor) / 2.0).unwrap_or(factor);
-        let _ = settings.save_speaker_speed(value);
-    }
-
-    /// Run diarization on a 16 kHz mono WAV.
-    pub fn diarize(
-        &self,
-        audio_path: &Path,
-        cancel: &CancelToken,
-        reporter: Arc<dyn Reporter>,
-    ) -> Result<Vec<Turn>> {
-        self.diarize_inner(audio_path, cancel, reporter, false, None)
-    }
-
-    /// `keep_engine_alive` is used by the short-lived worker. Dropping the
-    /// native diarizer can be slow or crash; once the turns are computed the
-    /// worker sends them and exits, so leaking the engine is safer than losing
-    /// a valid result during teardown.
-    fn diarize_inner(
-        &self,
-        audio_path: &Path,
-        cancel: &CancelToken,
-        reporter: Arc<dyn Reporter>,
-        keep_engine_alive: bool,
-        compute_seconds: Option<&mut f64>,
-    ) -> Result<Vec<Turn>> {
-        if !self.is_available() {
-            return Err(Error::Diarization("The speaker models are missing.".into()));
-        }
-        let duration = wav_duration(audio_path).map_err(|e| {
-            Error::Diarization(format!("Could not load audio for diarization: {e}"))
-        })?;
-        let estimate = fmt_estimate(self.estimate_seconds(duration, None));
-        reporter.log(&format!(
-            "[Diarize] Estimated wait: {estimate} for {} of audio (rough estimate). Please wait…",
-            fmt_duration(duration)
-        ));
-        log::info!(
-            "Running diarization on: {} (estimate {estimate})",
-            audio_path.display()
-        );
-        reporter.log("[Diarize] Finding the parts with speech…");
-
-        if cancel.is_cancelled() {
-            return Err(Error::Cancelled);
-        }
-        let (samples, _) = load_wav_float32(audio_path).map_err(|e| {
-            Error::Diarization(format!("Could not load audio for diarization: {e}"))
-        })?;
-
-        let config = DiarizeConfig {
-            num_clusters: -1,
-            threshold: 0.5,
-            min_duration_on: 0.3,
-            min_duration_off: 0.5,
-            provider: "cpu".into(),
-            num_threads: crate::config::num_threads() as i32,
-        };
-        let mut engine = LocalDiarizer::new(
-            &self.paths.separator_model,
-            &self.paths.embedding_model,
-            config,
-        )?;
-
-        let progress_reporter = reporter.clone();
-        let progress_cancel = cancel.clone();
-        let progress = Box::new(move |done: i32, total: i32| -> i32 {
-            if progress_cancel.is_cancelled() {
-                return 1;
+    let progress_reporter = reporter.clone();
+    let progress = Box::new(move |done: i32, total: i32| -> i32 {
+        if total > 0 {
+            let percent = 100 * done / total;
+            progress_reporter.progress(f64::from(percent) / 100.0);
+            if done * 10 / total != (done - 1) * 10 / total {
+                progress_reporter.log(&format!("[Diarize] Progress: {percent}%"));
             }
-            if total > 0 {
-                let pct = (100 * done / total) as f64;
-                progress_reporter.progress(pct / 100.0);
-                if done * 10 / total != (done - 1) * 10 / total.max(1) {
-                    progress_reporter.log(&format!("[Diarize] Progress: {pct:.0}%"));
-                }
-            }
-            0
-        });
+        }
+        0
+    });
+    let started = Instant::now();
+    let found = engine.compute(samples, Some(progress));
+    let took_sec = started.elapsed().as_secs_f64();
+    // The engine can be slow or crash while it closes, which would lose the
+    // result. The worker exits right after this, so it is never closed.
+    std::mem::forget(engine);
 
-        let compute_started = Instant::now();
-        let result = match engine.compute(samples, Some(progress)) {
-            Ok(segments) => {
-                let turns: Vec<Turn> = segments
-                    .into_iter()
-                    .map(|s| Turn {
-                        start: s.start as f64,
-                        end: s.end as f64,
-                        speaker: format!("SPEAKER_{:02}", s.speaker),
-                    })
-                    .collect();
-                let speakers: std::collections::BTreeSet<&str> =
-                    turns.iter().map(|t| t.speaker.as_str()).collect();
-                reporter.log(&format!(
-                    "[Diarize] Found {} speaker(s) across {} turn(s)",
-                    speakers.len(),
-                    turns.len()
-                ));
-                log::info!(
-                    "Diarization complete: {} speakers, {} turns",
-                    speakers.len(),
-                    turns.len()
-                );
-                Ok(turns)
-            }
-            Err(_) if cancel.is_cancelled() => Err(Error::Cancelled),
-            Err(e) if e.to_string().contains("No segments") => Ok(Vec::new()),
-            Err(e) => Err(Error::Diarization(format!(
+    let turns: Vec<Turn> = match found {
+        Ok(segments) => segments
+            .into_iter()
+            .map(|s| {
+                let speaker = format!("SPEAKER_{:02}", s.speaker);
+                Turn::new(s.start.into(), s.end.into(), speaker)
+            })
+            .collect(),
+        Err(e) if e.to_string().contains("No segments") => Vec::new(),
+        Err(e) => {
+            return Err(Error::Diarization(format!(
                 "Speaker diarization failed: {e}"
-            ))),
-        };
-        let compute_elapsed = compute_started.elapsed().as_secs_f64();
-        reporter.log(&format!(
-            "[Diarize] Native compute took {:.1}s",
-            compute_elapsed
-        ));
-        log::info!(
-            "Diarization compute: {:.3}s for {:.1}s of audio ({} threads)",
-            compute_elapsed,
-            duration,
-            crate::config::num_threads()
-        );
-        if let Some(slot) = compute_seconds {
-            *slot = compute_elapsed;
+            )));
         }
-        // The worker exits immediately after writing the result; skipping the
-        // native destructor avoids losing that result to a teardown crash.
-        if keep_engine_alive {
-            std::mem::forget(engine);
-        }
-        result
-    }
+    };
+    let speakers: std::collections::BTreeSet<&str> =
+        turns.iter().map(|turn| turn.speaker.as_str()).collect();
+    reporter.log(&format!(
+        "[Diarize] Found {} speaker(s) across {} turn(s)",
+        speakers.len(),
+        turns.len()
+    ));
+    reporter.log(&format!("[Diarize] Native compute took {took_sec:.1}s"));
+    Ok((turns, took_sec))
 }
 
 /// Run diarization in a child process of the same executable. A crash or a
@@ -271,27 +200,12 @@ pub fn run_diarize_worker(paths: &Paths, wav: &Path) -> i32 {
         }
     }
 
-    let mut compute_seconds = 0.0_f64;
-    let result = DiarizationEngine::new(paths.clone()).diarize_inner(
-        wav,
-        &CancelToken::new(),
-        Arc::new(JsonReporter),
-        true,
-        Some(&mut compute_seconds),
-    );
-    match result {
-        Ok(turns) => {
-            write_worker_line(&Message::Turns {
-                turns,
-                took_sec: compute_seconds,
-            });
-            0
-        }
-        Err(error) => {
-            write_worker_line(&Message::Error(error.to_string()));
-            1
-        }
-    }
+    let (message, code) = match diarize(paths, wav, Arc::new(JsonReporter)) {
+        Ok((turns, took_sec)) => (Message::Turns { turns, took_sec }, 0),
+        Err(error) => (Message::Error(error.to_string()), 1),
+    };
+    write_worker_line(&message);
+    code
 }
 
 fn write_worker_line(message: &Message) {
@@ -306,7 +220,7 @@ fn write_worker_line(message: &Message) {
 }
 
 fn model_seconds(audio_sec: f64, speech_sec: Option<f64>) -> f64 {
-    let speech = speech_sec.map(|s| s.min(audio_sec)).unwrap_or(audio_sec);
+    let speech = speech_sec.map_or(audio_sec, |speech| speech.min(audio_sec));
     START_SECONDS + SEC_PER_AUDIO_SEC * audio_sec + SEC_PER_SPEECH_SEC * speech
 }
 
@@ -322,22 +236,14 @@ pub fn fmt_estimate(seconds: f64) -> String {
     if minutes < 60 {
         return format!("about {minutes} minutes");
     }
-    let mut hours = minutes / 60;
-    let mut rest = minutes % 60;
-    rest = 5 * ((rest as f64 / 5.0).round_ties_even() as i64);
-    if rest == 60 {
-        hours += 1;
-        rest = 0;
-    }
-    let hours_text = if hours == 1 {
-        "1 hour".to_string()
-    } else {
-        format!("{hours} hours")
-    };
+    // To the nearest five minutes.
+    let rounded = 5 * (minutes as f64 / 5.0).round_ties_even() as i64;
+    let (hours, rest) = (rounded / 60, rounded % 60);
+    let plural = if hours == 1 { "" } else { "s" };
     if rest == 0 {
-        format!("about {hours_text}")
+        format!("about {hours} hour{plural}")
     } else {
-        format!("about {hours_text} {rest} minutes")
+        format!("about {hours} hour{plural} {rest} minutes")
     }
 }
 
@@ -367,18 +273,14 @@ mod tests {
         for threads in ["1", "4", "8"] {
             // SAFETY: this ignored benchmark is run alone.
             unsafe { std::env::set_var("EASYSCRIBE_NUM_THREADS", threads) };
-            let engine = DiarizationEngine::new(paths.clone());
-            let started = Instant::now();
-            let turns = engine
-                .diarize(
-                    Path::new(&wav),
-                    &CancelToken::new(),
-                    Arc::new(crate::report::SilentReporter),
-                )
-                .unwrap();
+            let (turns, seconds) = diarize(
+                &paths,
+                Path::new(&wav),
+                Arc::new(crate::report::SilentReporter),
+            )
+            .unwrap();
             println!(
-                "threads={threads} compute={:.2}s turns={}",
-                started.elapsed().as_secs_f64(),
+                "threads={threads} compute={seconds:.2}s turns={}",
                 turns.len()
             );
             if let Some(reference) = &reference {

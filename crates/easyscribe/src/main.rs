@@ -254,7 +254,6 @@ fn worker_mode() -> Option<i32> {
 /// workflow runs this on the packed executable; `--check-start` alone never
 /// touches a speech model.
 fn run_selftest(paths: &Paths) -> i32 {
-    use easyscribe_core::diarizer::DiarizationEngine;
     use easyscribe_core::{CancelToken, SilentReporter, openasr};
     use std::sync::Arc;
 
@@ -362,18 +361,6 @@ fn run_selftest(paths: &Paths) -> i32 {
     report_step(&mut log, &mut failures, "live words", started, None, result);
 
     let started = std::time::Instant::now();
-    let engine = DiarizationEngine::new(paths.clone());
-    let result = require_turns(engine.diarize(&wav, &CancelToken::new(), Arc::new(SilentReporter)));
-    report_step(
-        &mut log,
-        &mut failures,
-        "speaker diarization (in-process)",
-        started,
-        None,
-        result,
-    );
-
-    let started = std::time::Instant::now();
     // SAFETY: the selftest runs before the Rune window and its threads exist.
     // The child inherits this deadline, so a hung diarization fails the gate
     // instead of waiting for the CI job timeout.
@@ -391,7 +378,7 @@ fn run_selftest(paths: &Paths) -> i32 {
     report_step(
         &mut log,
         &mut failures,
-        "speaker diarization (child process)",
+        "speaker diarization",
         started,
         None,
         result,
