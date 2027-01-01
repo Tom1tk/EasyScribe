@@ -188,7 +188,47 @@ pub fn transcribe_file(
             })?;
         segments.extend(split_at_pauses(text.trim(), &piece.speech));
     }
-    Ok(segments)
+    Ok(add_opening_quotes(segments))
+}
+
+/// The model sometimes writes only the closing mark of a quotation. The opening
+/// one goes where that sentence starts, unless the place is unclear.
+fn add_opening_quotes(segments: Vec<Segment>) -> Vec<Segment> {
+    let mut open = false;
+    segments
+        .into_iter()
+        .map(|segment| {
+            let mut text = String::with_capacity(segment.text.len() + 1);
+            for c in segment.text.chars() {
+                if c == '"' {
+                    let opens = text.chars().next_back().is_none_or(|p| " (".contains(p));
+                    // 6" is a size, not the end of a quotation.
+                    let size = text.ends_with(|p: char| p.is_ascii_digit());
+                    if !opens && !open && !size {
+                        let start = sentence_start(&text);
+                        if !text[start..].contains('"') {
+                            text.insert(start, '"');
+                        }
+                    }
+                    open = opens;
+                }
+                text.push(c);
+            }
+            Segment { text, ..segment }
+        })
+        .collect()
+}
+
+fn sentence_start(text: &str) -> usize {
+    const TITLES: [&str; 5] = ["Mr.", "Mrs.", "Ms.", "Dr.", "St."];
+    text.match_indices(' ')
+        .map(|(space, _)| space)
+        .rfind(|&space| {
+            let before = &text[..space];
+            before.trim_end_matches('"').ends_with(['.', '?', '!'])
+                && !TITLES.iter().any(|title| before.ends_with(title))
+        })
+        .map_or(0, |space| space + 1)
 }
 
 /// Start a new segment where a sentence ends close to a pause. The model gives
@@ -600,6 +640,36 @@ mod tests {
             ]
         );
         assert!(split_at_pauses("", &speech).is_empty());
+    }
+
+    #[test]
+    fn a_missing_opening_quote_goes_where_its_sentence_starts() {
+        let fixed = |texts: &[&str]| -> Vec<String> {
+            let segments = texts.iter().map(|t| Segment::new(0.0, 1.0, *t)).collect();
+            let fixed = add_opening_quotes(segments);
+            fixed.into_iter().map(|s| s.text.to_string()).collect()
+        };
+        assert_eq!(
+            fixed(&[
+                "How many have you had?\" said I, \"to wear them so.\"",
+                "He smiled. Just one,\" said he.",
+                "Mr. Smith is here,\" she said.",
+            ]),
+            [
+                "\"How many have you had?\" said I, \"to wear them so.\"",
+                "He smiled. \"Just one,\" said he.",
+                "\"Mr. Smith is here,\" she said.",
+            ]
+        );
+        // Complete, continued in the next segment, a size, and an unclear place.
+        let kept = [
+            "\"Yes,\" he said. \"No.\"",
+            "\"I went home.",
+            "Then I slept,\" he said.",
+            "A 6\" pipe.",
+            "\"Yes,\" he said, no.\"",
+        ];
+        assert_eq!(fixed(&kept), kept);
     }
 
     #[test]

@@ -102,7 +102,7 @@ pub fn transcribe(
     ));
     write_transcript(request.output_path, &transcript_text)?;
     let size_kb = std::fs::metadata(request.output_path)
-        .map(|m| m.len() / 1024)
+        .map(|m| m.len().div_ceil(1024))
         .unwrap_or(0);
     reporter.progress(1.0);
     reporter.log(&format!(
