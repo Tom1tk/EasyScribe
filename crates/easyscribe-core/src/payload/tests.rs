@@ -154,7 +154,7 @@ fn streaming_extract_hashes_the_whole_payload_in_one_pass() {
     std::fs::create_dir_all(&dest).unwrap();
     let mut reader = HashingReader::new(std::io::Cursor::new(container.as_slice()));
     let mut stages = Vec::new();
-    extract_zip_with_progress(
+    extract_zip(
         &mut reader,
         container.len() as u64,
         &dest,
@@ -182,7 +182,7 @@ fn streaming_extract_hashes_the_whole_payload_in_one_pass() {
     let mut reader = HashingReader::new(std::io::Cursor::new(corrupt.as_slice()));
     // A flipped byte either fails the zip reader or produces a hash that
     // does not match the footer. Both are handled by the caller.
-    let _ = extract_zip_with_progress(
+    let _ = extract_zip(
         &mut reader,
         corrupt.len() as u64,
         &dest,
@@ -224,7 +224,7 @@ pub(crate) fn pack_and_unpack(
     let footer = pack(&binary, payload, &exe, version, version, update)?;
     std::fs::create_dir_all(runtime_root).unwrap();
     let runtime = runtime_root.join(footer.cache_key());
-    extract_to_with_progress(&exe, &footer, runtime_root, &runtime, &mut |_, _| {})?;
+    extract_to(&exe, &footer, runtime_root, &runtime, &mut |_, _| {})?;
     Ok((footer, runtime))
 }
 
