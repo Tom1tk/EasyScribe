@@ -8,7 +8,7 @@ use std::thread::JoinHandle;
 
 use serde_json::{Map, Value, json};
 
-use super::tools::{self, ToolError};
+use super::tools;
 use super::{Context, Prepared, lock};
 
 /// Protocol versions with the `initialize` handshake, newest first.
@@ -190,7 +190,7 @@ impl Server {
             progress.send(fraction, status);
         });
         match outcome {
-            Ok(value) => {
+            Some(Ok(value)) => {
                 let text = serde_json::to_string_pretty(&value).unwrap_or_default();
                 let mut result = json!({
                     "content": [{"type": "text", "text": text}],
@@ -201,13 +201,11 @@ impl Server {
                 }
                 self.result(id, result);
             }
-            Err(ToolError::Failed(message)) => {
+            Some(Err(message)) => {
                 log::info!("Agent call {name} returned an error");
                 self.result(id, error_result(&message));
             }
-            Err(ToolError::Unknown(name)) => {
-                self.error(id, INVALID_PARAMS, &format!("Unknown tool: {name}"));
-            }
+            None => self.error(id, INVALID_PARAMS, &format!("Unknown tool: {name}")),
         }
     }
 

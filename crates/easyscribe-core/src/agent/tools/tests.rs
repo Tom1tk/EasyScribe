@@ -37,14 +37,11 @@ fn setup(access: bool) -> Setup {
 
 fn run(setup: &Setup, name: &str, args: Value) -> ToolResult {
     let args = args.as_object().cloned().unwrap_or_default();
-    call(&setup.context, name, &args, &mut |_, _| {})
+    call(&setup.context, name, &args, &mut |_, _| {}).expect("a known tool")
 }
 
 fn error(result: ToolResult) -> String {
-    match result {
-        Err(ToolError::Failed(message)) => message,
-        other => panic!("expected a tool error, got {other:?}"),
-    }
+    result.expect_err("expected a tool error")
 }
 
 #[test]
@@ -84,10 +81,7 @@ fn access_off_blocks_everything_but_get_status() {
     for name in ["transcribe_file", "list_jobs", "get_settings", "read_log"] {
         assert_eq!(error(run(&setup, name, json!({}))), ACCESS_OFF, "{name}");
     }
-    assert!(matches!(
-        run(&setup, "format_disk", json!({})),
-        Err(ToolError::Unknown(_))
-    ));
+    assert!(call(&setup.context, "format_disk", &Map::new(), &mut |_, _| {}).is_none());
 }
 
 #[test]
@@ -232,11 +226,11 @@ fn lists_recordings_with_their_transcripts() {
     assert_eq!(list["total"], 1);
     let first = &list["recordings"][0];
     assert_eq!(first["name"], "Recording 1.wav");
-    let transcripts: Vec<String> = first["transcripts"]
+    let transcripts: Vec<&std::ffi::OsStr> = first["transcripts"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|t| file_name(Path::new(t.as_str().unwrap())))
+        .map(|t| Path::new(t.as_str().unwrap()).file_name().unwrap())
         .collect();
     assert_eq!(
         transcripts,
@@ -266,7 +260,9 @@ fn read_log_only_reads_easyscribe_logs() {
 #[test]
 fn get_status_reports_while_getting_ready() {
     let context = Context::preparing();
-    let status = call(&context, "get_status", &Map::new(), &mut |_, _| {}).unwrap();
+    let status = call(&context, "get_status", &Map::new(), &mut |_, _| {})
+        .unwrap()
+        .unwrap();
     assert_eq!(status["ready"], false);
     assert_eq!(status["message"], STILL_PREPARING);
 }
