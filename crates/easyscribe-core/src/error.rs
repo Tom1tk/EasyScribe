@@ -44,10 +44,3 @@ pub enum Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
-
-impl Error {
-    /// True when this error is the user's Stop rather than a failure.
-    pub fn is_cancelled(&self) -> bool {
-        matches!(self, Error::Cancelled)
-    }
-}

@@ -19,8 +19,7 @@ pub fn wav_sample_rate(path: &Path) -> Result<u32> {
     Ok(hound::WavReader::open(path)?.spec().sample_rate)
 }
 
-/// Stream a WAV as mono `f32` blocks, applying the same channel mixing and
-/// integer scaling as [`load_wav_float32`]. `block_samples` limits each block
+/// Stream a WAV as mono `f32` blocks in `-1.0..=1.0`. `block_samples` limits each block
 /// (in frames), so the speech gate and peak check do not need the whole file
 /// in memory. Return `false` from `consume` to stop reading early.
 pub fn for_each_wav_block<F>(path: &Path, block_samples: usize, mut consume: F) -> Result<()>
@@ -35,66 +34,42 @@ where
     let mut reader = hound::WavReader::open(path)?;
     let spec = reader.spec();
     let channels = spec.channels.max(1) as usize;
-    match spec.sample_format {
-        hound::SampleFormat::Int => match spec.bits_per_sample {
-            8 => stream_blocks(
-                reader.samples::<i8>(),
+    let scale = match (spec.sample_format, spec.bits_per_sample) {
+        (hound::SampleFormat::Float, _) => {
+            return stream_blocks(
+                reader.samples::<f32>(),
                 channels,
                 block_samples,
-                |sample| sample as f32 / 128.0,
                 &mut consume,
-            ),
-            9..=16 => stream_blocks(
-                reader.samples::<i16>(),
-                channels,
-                block_samples,
-                |sample| sample as f32 / 32768.0,
-                &mut consume,
-            ),
-            17..=24 => stream_blocks(
-                reader.samples::<i32>(),
-                channels,
-                block_samples,
-                |sample| sample as f32 / 8_388_608.0,
-                &mut consume,
-            ),
-            25..=32 => stream_blocks(
-                reader.samples::<i32>(),
-                channels,
-                block_samples,
-                |sample| sample as f32 / 2_147_483_648.0,
-                &mut consume,
-            ),
-            bits => Err(Error::Transcription(format!(
+            );
+        }
+        (hound::SampleFormat::Int, 8) => 128.0,
+        (hound::SampleFormat::Int, 9..=16) => 32_768.0,
+        (hound::SampleFormat::Int, 17..=24) => 8_388_608.0,
+        (hound::SampleFormat::Int, 25..=32) => 2_147_483_648.0,
+        (hound::SampleFormat::Int, bits) => {
+            return Err(Error::Transcription(format!(
                 "unsupported WAV sample width: {bits} bits"
-            ))),
-        },
-        hound::SampleFormat::Float => stream_blocks(
-            reader.samples::<f32>(),
-            channels,
-            block_samples,
-            |sample| sample,
-            &mut consume,
-        ),
-    }
+            )));
+        }
+    };
+    let samples = reader
+        .samples::<i32>()
+        .map(|sample| sample.map(|value| value as f32 / scale));
+    stream_blocks(samples, channels, block_samples, &mut consume)
 }
 
-fn stream_blocks<T, C, F>(
-    samples: impl Iterator<Item = std::result::Result<T, hound::Error>>,
+fn stream_blocks(
+    samples: impl Iterator<Item = hound::Result<f32>>,
     channels: usize,
     block_samples: usize,
-    convert: C,
-    consume: &mut F,
-) -> Result<()>
-where
-    C: Fn(T) -> f32,
-    F: FnMut(&[f32]) -> Result<bool>,
-{
+    consume: &mut impl FnMut(&[f32]) -> Result<bool>,
+) -> Result<()> {
     let mut block = Vec::with_capacity(block_samples);
     let mut frame_sum = 0.0;
     let mut frame_samples = 0usize;
     for sample in samples {
-        frame_sum += convert(sample?);
+        frame_sum += sample?;
         frame_samples += 1;
         if frame_samples == channels {
             block.push(frame_sum / channels as f32);
@@ -108,54 +83,22 @@ where
             }
         }
     }
-    // Match `load_wav_float32`, which ignores an incomplete final frame.
-    if !block.is_empty() && !consume(&block)? {
-        return Ok(());
+    // An incomplete final frame is ignored.
+    if !block.is_empty() {
+        consume(&block)?;
     }
     Ok(())
 }
 
 /// Load a WAV as mono `f32` samples in `-1.0..=1.0`.
 pub fn load_wav_float32(path: &Path) -> Result<(Vec<f32>, u32)> {
-    let mut reader = hound::WavReader::open(path)?;
-    let spec = reader.spec();
-    let channels = spec.channels.max(1) as usize;
-    let mut samples: Vec<f32> = match spec.sample_format {
-        hound::SampleFormat::Int => match spec.bits_per_sample {
-            8 => reader
-                .samples::<i8>()
-                .map(|s| s.map(|v| v as f32 / 128.0))
-                .collect::<std::result::Result<_, _>>()?,
-            9..=16 => reader
-                .samples::<i16>()
-                .map(|s| s.map(|v| v as f32 / 32768.0))
-                .collect::<std::result::Result<_, _>>()?,
-            17..=24 => reader
-                .samples::<i32>()
-                .map(|s| s.map(|v| v as f32 / 8_388_608.0))
-                .collect::<std::result::Result<_, _>>()?,
-            25..=32 => reader
-                .samples::<i32>()
-                .map(|s| s.map(|v| v as f32 / 2_147_483_648.0))
-                .collect::<std::result::Result<_, _>>()?,
-            bits => {
-                return Err(Error::Transcription(format!(
-                    "unsupported WAV sample width: {bits} bits"
-                )));
-            }
-        },
-        hound::SampleFormat::Float => reader
-            .samples::<f32>()
-            .collect::<std::result::Result<_, _>>()?,
-    };
-    if channels > 1 {
-        let mono: Vec<f32> = samples
-            .chunks_exact(channels)
-            .map(|frame| frame.iter().sum::<f32>() / channels as f32)
-            .collect();
-        samples = mono;
-    }
-    Ok((samples, spec.sample_rate))
+    let reader = hound::WavReader::open(path)?;
+    let mut samples = Vec::with_capacity(reader.duration() as usize);
+    for_each_wav_block(path, 16_384, |block| {
+        samples.extend_from_slice(block);
+        Ok(true)
+    })?;
+    Ok((samples, reader.spec().sample_rate))
 }
 
 /// Write mono 16-bit PCM to a WAV file.

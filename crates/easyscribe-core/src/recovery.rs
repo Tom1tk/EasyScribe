@@ -8,28 +8,17 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::outputs::file_name;
 use crate::{Error, Result};
 
+/// Fields an older sidecar does not have take the recorder's defaults.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct RecordingMetadata {
-    #[serde(default = "default_sample_rate")]
     pub sample_rate: u32,
-    #[serde(default = "default_channels")]
     pub channels: u16,
-    #[serde(default = "default_bit_depth")]
     pub bit_depth: u16,
-    #[serde(default)]
     pub samples_written: u64,
-}
-
-fn default_sample_rate() -> u32 {
-    16_000
-}
-fn default_channels() -> u16 {
-    1
-}
-fn default_bit_depth() -> u16 {
-    16
 }
 
 impl Default for RecordingMetadata {
@@ -52,20 +41,15 @@ pub struct Orphan {
 
 impl Orphan {
     pub fn duration_seconds(&self) -> f64 {
-        let sr = self.metadata.sample_rate;
-        if sr == 0 {
-            0.0
-        } else {
-            self.metadata.samples_written as f64 / sr as f64
+        match self.metadata.sample_rate {
+            0 => 0.0,
+            rate => self.metadata.samples_written as f64 / f64::from(rate),
         }
     }
 }
 
 /// Find `recording_*.pcm` + `.json` pairs, sorted by PCM filename.
 pub fn scan_for_orphans(output_dir: &Path) -> Vec<Orphan> {
-    if !output_dir.exists() {
-        return Vec::new();
-    }
     let Ok(entries) = std::fs::read_dir(output_dir) else {
         return Vec::new();
     };
@@ -74,40 +58,34 @@ pub fn scan_for_orphans(output_dir: &Path) -> Vec<Orphan> {
         .map(|e| e.path())
         .filter(|p| {
             p.is_file()
-                && p.extension()
-                    .and_then(|e| e.to_str())
-                    .map(|e| e.eq_ignore_ascii_case("pcm"))
-                    .unwrap_or(false)
-                && p.file_name()
-                    .and_then(|n| n.to_str())
-                    .map(|n| n.starts_with("recording_"))
-                    .unwrap_or(false)
+                && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pcm"))
+                && file_name(p).starts_with("recording_")
         })
         .collect();
     pcm_paths.sort();
 
-    let mut orphans = Vec::new();
-    for pcm_path in pcm_paths {
-        let json_path = pcm_path.with_extension("json");
-        if !json_path.exists() {
-            continue;
-        }
-        match std::fs::read_to_string(&json_path)
-            .map_err(Error::from)
-            .and_then(|text| serde_json::from_str::<RecordingMetadata>(&text).map_err(Error::from))
-        {
-            Ok(metadata) => orphans.push(Orphan {
+    pcm_paths
+        .into_iter()
+        .filter_map(|pcm_path| {
+            let json_path = pcm_path.with_extension("json");
+            if !json_path.exists() {
+                return None;
+            }
+            let metadata = std::fs::read_to_string(&json_path)
+                .map_err(Error::from)
+                .and_then(|text| serde_json::from_str(&text).map_err(Error::from))
+                .inspect_err(|e| log::warn!("Could not read {}: {e}", json_path.display()))
+                .ok()?;
+            Some(Orphan {
                 pcm_path,
                 json_path,
                 metadata,
-            }),
-            Err(e) => log::warn!("Could not read {}: {e}", json_path.display()),
-        }
-    }
-    orphans
+            })
+        })
+        .collect()
 }
 
-/// Convert raw int16 PCM to WAV, keeping only `samples_written` frames.
+/// Convert raw int16 PCM to WAV, keeping only `samples_written` samples.
 pub fn recover_pcm_to_wav(
     pcm_path: &Path,
     metadata: &RecordingMetadata,
@@ -126,7 +104,7 @@ pub fn recover_pcm_to_wav(
     }
     let byte_count = (metadata.samples_written as usize).saturating_mul(2);
     let raw = std::fs::read(pcm_path)?;
-    let raw = &raw[..byte_count.min(raw.len())];
+    let raw = raw.get(..byte_count).unwrap_or(&raw);
     let spec = hound::WavSpec {
         channels: metadata.channels,
         sample_rate: metadata.sample_rate,
@@ -134,7 +112,7 @@ pub fn recover_pcm_to_wav(
         sample_format: hound::SampleFormat::Int,
     };
     let tmp = wav_path.with_extension(format!("wav.tmp-{}", std::process::id()));
-    let result = (|| -> Result<()> {
+    let write = || -> Result<()> {
         let mut writer = hound::WavWriter::create(&tmp, spec)?;
         for chunk in raw.as_chunks::<2>().0 {
             writer.write_sample(i16::from_le_bytes(*chunk))?;
@@ -143,20 +121,20 @@ pub fn recover_pcm_to_wav(
         // Reopen for writing: Windows `FlushFileBuffers` (Rust's `sync_all`)
         // fails with access denied on a read-only handle, which made every
         // recording fail to save on Windows.
-        let file = std::fs::OpenOptions::new().write(true).open(&tmp)?;
-        file.sync_all()?;
-        let _ = std::fs::remove_file(wav_path);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&tmp)?
+            .sync_all()?;
         std::fs::rename(&tmp, wav_path)?;
         Ok(())
-    })();
-    if result.is_err() {
+    };
+    write().inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
-        return result;
-    }
+    })?;
     log::info!(
         "Recovered {} → {} ({} bytes)",
-        pcm_path.file_name().and_then(|n| n.to_str()).unwrap_or("?"),
-        wav_path.file_name().and_then(|n| n.to_str()).unwrap_or("?"),
+        file_name(pcm_path),
+        file_name(wav_path),
         raw.len()
     );
     Ok(())
@@ -174,44 +152,42 @@ pub fn handle_orphan(
     if !recover {
         return Ok(None);
     }
-    let mut wav_path = pcm_path.with_extension("wav");
-    if let Some(dest) = dest_dir {
+    let beside = pcm_path.with_extension("wav");
+    let in_dest = dest_dir.and_then(|dest| {
         if let Err(e) = std::fs::create_dir_all(dest) {
             log::error!(
                 "Could not create {}; recovering next to the raw file: {e}",
                 dest.display()
             );
-            recover_pcm_to_wav(pcm_path, metadata, &wav_path)?;
-        } else {
-            let candidate = dest.join(wav_path.file_name().unwrap_or_default());
-            match recover_pcm_to_wav(pcm_path, metadata, &candidate) {
-                Ok(()) => wav_path = candidate,
-                Err(e) => {
-                    log::error!(
-                        "Could not recover into {}, keeping it next to the raw file: {e}",
-                        dest.display()
-                    );
-                    recover_pcm_to_wav(pcm_path, metadata, &wav_path)?;
-                }
-            }
+            return None;
         }
-    } else {
-        recover_pcm_to_wav(pcm_path, metadata, &wav_path)?;
-    }
+        let candidate = dest.join(beside.file_name().unwrap_or_default());
+        recover_pcm_to_wav(pcm_path, metadata, &candidate)
+            .inspect_err(|e| {
+                log::error!(
+                    "Could not recover into {}, keeping it next to the raw file: {e}",
+                    dest.display()
+                );
+            })
+            .ok()
+            .map(|()| candidate)
+    });
+    let wav_path = match in_dest {
+        Some(path) => path,
+        None => {
+            recover_pcm_to_wav(pcm_path, metadata, &beside)?;
+            beside
+        }
+    };
     // Delete the audio first: if that fails, the sidecar still describes the
     // pair so the next start can try again. "Already gone" is success.
     match std::fs::remove_file(pcm_path) {
-        Ok(()) => {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => log::warn!(
+            "Recovered {} but could not remove the raw file: {e}",
+            pcm_path.display()
+        ),
+        _ => {
             let _ = std::fs::remove_file(json_path);
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let _ = std::fs::remove_file(json_path);
-        }
-        Err(e) => {
-            log::warn!(
-                "Recovered {} but could not remove the raw file: {e}",
-                pcm_path.display()
-            );
         }
     }
     Ok(Some(wav_path))

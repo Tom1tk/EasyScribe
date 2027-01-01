@@ -4,19 +4,19 @@ use easyscribe_core::outputs;
 use rune::{Color, Cursor, El, ScrollSpec, col, row, text};
 
 use super::files::save_to;
-use super::{action, full_page, note, page};
+use super::{Screen, action, full_page, note, page};
 use crate::app::{AppState, MessageKind, RecordMode};
-use crate::theme::{metric, type_};
+use crate::theme::{C, metric, type_};
 use crate::widgets::{
-    ButtonKind, Icon, body, card, heading, line, message_banner, panel, progress_bar,
+    ButtonKind, Icon, body, card, heading, line, message_banner, panel, progress_bar, radio,
+    stretch,
 };
 
 const MIC_W: f32 = 320.0;
 
-pub fn set_up(s: &AppState) -> El {
-    let t = &s.theme;
+pub fn set_up(s: &AppState) -> Screen {
     let mic = line()
-        .child(text("Microphone").font(type_::TITLE).color(t.ink).grow(1.0))
+        .child(text("Microphone").font(type_::TITLE).color(C.ink).grow(1.0))
         .child(mic_select(s));
     let kinds = row()
         .role("radiogroup")
@@ -28,34 +28,26 @@ pub fn set_up(s: &AppState) -> El {
         .child(kind(s, RecordMode::Best))
         .child(kind(s, RecordMode::Live));
     let folder = save_to(
-        s,
         s.effective_recordings_dir().display().to_string(),
         s.recordings_dir.is_some(),
         AppState::reset_recordings_folder,
         AppState::choose_recordings_folder,
     );
-    page(
-        "record-set-up",
-        vec![card(t, vec![mic]), kinds, card(t, vec![folder])],
-    )
-}
-
-pub fn set_up_actions(s: &AppState) -> (El, Vec<El>) {
+    let start = action(
+        "record-button",
+        "Start recording",
+        ButtonKind::PrimaryRecord,
+        true,
+        AppState::toggle_recording,
+    );
     (
-        note(&s.theme, "Ready to record"),
-        vec![action(
-            s,
-            "record-button",
-            "Start recording",
-            ButtonKind::PrimaryRecord,
-            true,
-            AppState::toggle_recording,
-        )],
+        page("record-set-up", vec![card([mic]), kinds, card([folder])]),
+        note("Ready to record"),
+        vec![start],
     )
 }
 
 fn kind(s: &AppState, mode: RecordMode) -> El {
-    let t = &s.theme;
     let (key, title, about) = match mode {
         RecordMode::Best => (
             "record-best",
@@ -68,34 +60,21 @@ fn kind(s: &AppState, mode: RecordMode) -> El {
             "See text as you speak. Less accurate.",
         ),
     };
-    let on = s.record_mode == mode;
-    let (border, line, fill) = if on {
-        (2.0, t.coral, t.coral_soft)
-    } else {
-        (1.0, t.border, t.surface)
-    };
-    let mut choice = col()
-        .key(key)
-        .role("radio")
-        .label(format!("{title}. {about}"))
-        .checked(on)
-        .focusable(true)
-        .grow(1.0)
-        .min_w(0.0)
-        .padding(18.0)
-        .gap(2.0)
-        .radius(metric::RADIUS_LG)
-        .fill(fill)
-        .border(border, line)
-        .cursor(Cursor::Pointer)
-        .focus_ring(2.0, 2.0, t.coral)
-        .on_press(move |s: &mut AppState| s.record_mode = mode);
-    if !on {
-        choice = choice.hover(t.surface_alt);
-    }
-    choice
-        .child(text(title).font(type_::TITLE).color(t.ink))
-        .child(body(about, t.muted).wrap())
+    radio(
+        format!("{title}. {about}"),
+        s.record_mode == mode,
+        C.coral,
+        C.coral_soft,
+    )
+    .key(key)
+    .grow(1.0)
+    .min_w(0.0)
+    .padding(18.0)
+    .gap(2.0)
+    .radius(metric::RADIUS_LG)
+    .on_press(move |s: &mut AppState| s.record_mode = mode)
+    .child(text(title).font(type_::TITLE).color(C.ink))
+    .child(body(about, C.muted).wrap())
 }
 
 fn mic_label(s: &AppState) -> String {
@@ -105,7 +84,6 @@ fn mic_label(s: &AppState) -> String {
 }
 
 fn mic_select(s: &AppState) -> El {
-    let t = &s.theme;
     row()
         .key("mic-select")
         .role("combobox")
@@ -118,25 +96,24 @@ fn mic_select(s: &AppState) -> El {
         .gap(8.0)
         .center_y()
         .radius(metric::RADIUS_MD)
-        .fill(t.surface)
-        .border(1.0, t.border_strong)
-        .hover(t.surface_alt)
+        .fill(C.surface)
+        .border(1.0, C.border_strong)
+        .hover(C.surface_alt)
         .cursor(Cursor::Pointer)
-        .focus_ring(2.0, 2.0, t.coral)
+        .focus_ring(2.0, 2.0, C.coral)
         .on_press(|s: &mut AppState| s.mic_menu_open = !s.mic_menu_open)
-        .child(crate::widgets::stretch(mic_label(s), t.ink))
-        .child(Icon::Chevron.draw(16.0, t.muted))
+        .child(stretch(mic_label(s), C.ink))
+        .child(Icon::Chevron.draw(16.0, C.muted))
 }
 
 pub fn mic_menu(s: &AppState) -> El {
-    let t = &s.theme;
     let menu = col()
         .key("mic-menu")
         .w(MIC_W)
         .radius(metric::RADIUS_MD)
-        .fill(t.surface)
-        .border(1.0, t.border_strong)
-        .shadow(6.0, 18.0, t.shadow)
+        .fill(C.surface)
+        .border(1.0, C.border_strong)
+        .shadow(6.0, 18.0, C.ink.alpha(0.055))
         .padding(4.0)
         .focus_group()
         .anchored("mic-select", rune::Side::Bottom, rune::Align::Start, 4.0);
@@ -158,42 +135,69 @@ pub fn mic_menu(s: &AppState) -> El {
                     .px(10.0)
                     .center_y()
                     .radius(metric::RADIUS_SM)
-                    .fill(if on { t.coral_soft } else { Color::TRANSPARENT })
-                    .hover(t.coral_soft)
-                    .focus_ring(2.0, 1.0, t.coral)
+                    .fill(if on { C.coral_soft } else { Color::TRANSPARENT })
+                    .hover(C.coral_soft)
+                    .focus_ring(2.0, 1.0, C.coral)
                     .cursor(Cursor::Pointer)
                     .on_press(move |s: &mut AppState| {
                         s.selected_mic = index;
                         s.mic_menu_open = false;
                     })
-                    .child(crate::widgets::stretch(
+                    .child(stretch(
                         mic.label.clone(),
-                        if on { t.coral_ink } else { t.ink },
+                        if on { C.coral_ink } else { C.ink },
                     )),
             )
         })
 }
 
-pub fn recording(s: &AppState) -> El {
-    let t = &s.theme;
-    let mut parts = vec![if s.record_capturing && !s.stopping() {
+pub fn recording(s: &AppState) -> Screen {
+    let running = !s.stopping();
+    let title = title(s);
+    let mut parts = vec![if s.record_capturing && running {
         meter(s)
     } else {
         col()
             .w_full()
             .gap(16.0)
-            .child(heading(t, title(s)))
-            .child(progress_bar(t, &title(s), None, t.coral))
+            .child(heading(title.clone()))
+            .child(progress_bar(&title, None, C.coral))
     }];
     if let Some((message, kind)) = s.activity.as_ref().and_then(|a| a.message.as_ref()) {
-        parts.push(message_banner(t, message, *kind == MessageKind::Error));
+        parts.push(message_banner(message, *kind == MessageKind::Error));
     }
-    if s.record_mode == RecordMode::Live {
-        parts.push(live_words(s).grow(1.0).min_h(0.0));
+    parts.push(if s.record_mode == RecordMode::Live {
+        live_words(s).grow(1.0).min_h(0.0)
     } else {
-        parts.push(body("The transcript is made after you stop.", t.muted).wrap());
-    }
-    full_page("recording", parts)
+        body("The transcript is made after you stop.", C.muted).wrap()
+    });
+    // The log hides the timer.
+    let words = if s.log_open && s.record_capturing {
+        format!("{title}  {}", outputs::fmt_timer(s.timer_seconds))
+    } else {
+        title
+    };
+    let pause = if s.record_paused { "Resume" } else { "Pause" };
+    (
+        full_page("recording", parts),
+        note(words),
+        vec![
+            action(
+                "pause-button",
+                pause,
+                ButtonKind::Big,
+                running && s.record_capturing,
+                AppState::toggle_pause,
+            ),
+            action(
+                "record-button",
+                "Stop recording",
+                ButtonKind::PrimaryRecord,
+                running,
+                AppState::toggle_recording,
+            ),
+        ],
+    )
 }
 
 /// What the recorder is doing, for the heading and the bottom bar.
@@ -208,11 +212,10 @@ fn title(s: &AppState) -> String {
 }
 
 fn meter(s: &AppState) -> El {
-    let t = &s.theme;
     let (ink, level) = if s.record_paused {
-        (t.amber_ink, 0.0)
+        (C.amber_ink, 0.0)
     } else {
-        (t.coral_ink, s.level)
+        (C.coral_ink, s.level)
     };
     row()
         .w_full()
@@ -227,10 +230,10 @@ fn meter(s: &AppState) -> El {
         .child(
             col()
                 .grow(1.0)
-                .child(progress_bar(t, "Microphone level", Some(level), t.coral)),
+                .child(progress_bar("Microphone level", Some(level), C.coral)),
         )
         .child(
-            body(mic_label(s), t.muted)
+            body(mic_label(s), C.muted)
                 .max_w(240.0)
                 .max_lines(1)
                 .truncate_middle(),
@@ -239,19 +242,17 @@ fn meter(s: &AppState) -> El {
 
 /// The words so far. The last row is still being heard and may change.
 pub fn live_words(s: &AppState) -> El {
-    let t = &s.theme;
     let rows = col().key("live-rows").w_full().virtual_rows(
         s.live.len() + 1,
         type_::LIVE.line_height,
         |_: &AppState, i| i.to_string().into(),
         |s: &AppState, i| {
-            let t = &s.theme;
             let (words, ink) = match s.live.get(i) {
-                Some(words) => (words.as_str(), t.ink),
+                Some(words) => (words.as_str(), C.ink),
                 None if s.live.is_empty() && s.live_open.is_empty() => {
-                    ("Your words appear here.", t.muted)
+                    ("Your words appear here.", C.muted)
                 }
-                None => (s.live_open.as_str(), t.ink),
+                None => (s.live_open.as_str(), C.ink),
             };
             text(words.to_owned())
                 .font(type_::LIVE)
@@ -262,7 +263,7 @@ pub fn live_words(s: &AppState) -> El {
                 .selection_group(true)
         },
     );
-    panel(t).padding(4.0).child(
+    panel().padding(4.0).child(
         col()
             .key("live-words")
             .w_full()
@@ -272,35 +273,5 @@ pub fn live_words(s: &AppState) -> El {
             .py(12.0)
             .scroll(ScrollSpec { stick_bottom: true })
             .child(rows),
-    )
-}
-
-pub fn recording_actions(s: &AppState) -> (El, Vec<El>) {
-    let running = !s.stopping();
-    let mut words = title(s);
-    // The log hides the timer.
-    if s.log_open && s.record_capturing {
-        words = format!("{words}  {}", outputs::fmt_timer(s.timer_seconds));
-    }
-    (
-        note(&s.theme, words),
-        vec![
-            action(
-                s,
-                "pause-button",
-                if s.record_paused { "Resume" } else { "Pause" },
-                ButtonKind::Big,
-                running && s.record_capturing,
-                AppState::toggle_pause,
-            ),
-            action(
-                s,
-                "record-button",
-                "Stop recording",
-                ButtonKind::PrimaryRecord,
-                running,
-                AppState::toggle_recording,
-            ),
-        ],
     )
 }

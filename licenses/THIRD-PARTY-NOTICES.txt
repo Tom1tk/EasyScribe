@@ -114,7 +114,7 @@ Rust dependencies (compiled into EasyScribe.exe)
   predominantly MIT and Apache-2.0; each crate's license text is available
   from its crates.io package and source repository. The main runtime
   dependencies are tinyasr, sherpa-rs, cpal, rodio, hound, zip, serde,
-  chrono, regex, sha2, rfd, dirs, fs2, libloading (ISC) and log.
+  chrono, sha2, rfd, dirs, fs2, libloading (ISC) and log.
 
 
 Models

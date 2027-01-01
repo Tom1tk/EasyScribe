@@ -1,35 +1,33 @@
 //! Presentation helpers and output naming rules shared by the UI and tests.
 
+use std::borrow::Cow;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::config::SUPPORTED_EXTENSIONS;
 
 /// `_shorten`: keep the beginning and end, with a single-character ellipsis.
 pub fn shorten(text: &str, limit: usize) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    if chars.len() <= limit {
+    let count = text.chars().count();
+    if count <= limit {
         return text.to_owned();
     }
     let keep = limit.saturating_sub(1);
     let head = keep * 2 / 3;
-    let tail = keep - head;
-    let mut out = String::with_capacity(limit + 3);
-    out.extend(chars.iter().take(head));
-    out.push('…');
-    out.extend(chars.iter().skip(chars.len() - tail));
-    out
+    let start: String = text.chars().take(head).collect();
+    let end: String = text.chars().skip(count - (keep - head)).collect();
+    format!("{start}…{end}")
 }
 
 /// `_fmt_size`: no decimals for bytes, one decimal for KB/MB/GB.
 pub fn fmt_size(bytes: u64) -> String {
-    let mut size = bytes as f64;
-    for unit in ["bytes", "KB", "MB", "GB"] {
-        if size < 1024.0 || unit == "GB" {
-            return if unit == "bytes" {
-                format!("{size:.0} {unit}")
-            } else {
-                format!("{size:.1} {unit}")
-            };
+    if bytes < 1024 {
+        return format!("{bytes} bytes");
+    }
+    let mut size = bytes as f64 / 1024.0;
+    for unit in ["KB", "MB"] {
+        if size < 1024.0 {
+            return format!("{size:.1} {unit}");
         }
         size /= 1024.0;
     }
@@ -48,8 +46,7 @@ pub fn fmt_minutes(seconds: f64) -> String {
 /// `_fmt_took`: `6 min 12 s` or `12 s`.
 pub fn fmt_took(seconds: f64) -> String {
     let total = seconds.max(0.0).round_ties_even() as i64;
-    let minutes = total / 60;
-    let secs = total % 60;
+    let (minutes, secs) = (total / 60, total % 60);
     if minutes > 0 {
         format!("{minutes} min {secs} s")
     } else {
@@ -60,9 +57,7 @@ pub fn fmt_took(seconds: f64) -> String {
 /// Recording timer: `MM:SS`, or `H:MM:SS` past the hour.
 pub fn fmt_timer(seconds: f64) -> String {
     let total = seconds.max(0.0) as u64;
-    let h = total / 3600;
-    let m = (total % 3600) / 60;
-    let s = total % 60;
+    let (h, m, s) = (total / 3600, (total % 3600) / 60, total % 60);
     if h > 0 {
         format!("{h}:{m:02}:{s:02}")
     } else {
@@ -72,11 +67,8 @@ pub fn fmt_timer(seconds: f64) -> String {
 
 /// `_plural(n, word)`.
 pub fn plural(n: usize, word: &str) -> String {
-    if n == 1 {
-        format!("{n} {word}")
-    } else {
-        format!("{n} {word}s")
-    }
+    let s = if n == 1 { "" } else { "s" };
+    format!("{n} {word}{s}")
 }
 
 /// The estimate is lowercase in `diarizer`; the Find card capitalises it.
@@ -90,14 +82,11 @@ pub fn capitalize_first(text: &str) -> String {
 
 /// True when the file has one of the supported media suffixes (case-insensitive).
 pub fn is_supported_media(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .map(|e| {
-            SUPPORTED_EXTENSIONS
-                .iter()
-                .any(|x| x.eq_ignore_ascii_case(e))
-        })
-        .unwrap_or(false)
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        SUPPORTED_EXTENSIONS
+            .iter()
+            .any(|x| x.eq_ignore_ascii_case(e))
+    })
 }
 
 /// The uppercase extension list used in the skipped-files note.
@@ -110,10 +99,18 @@ pub fn supported_extensions_display() -> String {
     list.join(", ")
 }
 
+/// The last part of a path, for progress lines; "?" when it has none.
+pub fn file_name(path: &Path) -> &str {
+    path.file_name().and_then(|n| n.to_str()).unwrap_or("?")
+}
+
+fn stem(path: &Path) -> Cow<'_, str> {
+    path.file_stem().unwrap_or_default().to_string_lossy()
+}
+
 /// Ordinary Files-mode output: `<input stem>.txt` in `folder`, else beside input.
 pub fn transcript_output(input: &Path, folder: Option<&Path>) -> PathBuf {
-    let stem = input.file_stem().unwrap_or_default();
-    let name = format!("{}.txt", stem.to_string_lossy());
+    let name = format!("{}.txt", stem(input));
     match folder {
         Some(folder) => folder.join(name),
         None => input.with_file_name(name),
@@ -124,8 +121,7 @@ pub fn transcript_output(input: &Path, folder: Option<&Path>) -> PathBuf {
 pub fn best_quality_output(audio: &Path) -> PathBuf {
     let base = audio.with_extension("txt");
     if base.exists() {
-        let stem = audio.file_stem().unwrap_or_default().to_string_lossy();
-        audio.with_file_name(format!("{stem} (best quality).txt"))
+        audio.with_file_name(format!("{} (best quality).txt", stem(audio)))
     } else {
         base
     }
@@ -133,13 +129,12 @@ pub fn best_quality_output(audio: &Path) -> PathBuf {
 
 /// Find-speakers output: `<transcript stem> (speakers).txt`, overwriting a copy.
 pub fn speakers_output(transcript: &Path) -> PathBuf {
-    let stem = transcript.file_stem().unwrap_or_default().to_string_lossy();
-    transcript.with_file_name(format!("{stem} (speakers).txt"))
+    transcript.with_file_name(format!("{} (speakers).txt", stem(transcript)))
 }
 
 /// Avoid overwriting another transcript from the same batch. Uses the same
 /// ` (2)`, ` (3)` suffix style as the recording outputs.
-pub fn unique_output_path(path: PathBuf, planned: &std::collections::HashSet<PathBuf>) -> PathBuf {
+pub fn unique_output_path(path: PathBuf, planned: &HashSet<PathBuf>) -> PathBuf {
     if !planned.contains(&path) {
         return path;
     }
@@ -151,13 +146,10 @@ pub fn unique_output_path(path: PathBuf, planned: &std::collections::HashSet<Pat
         .extension()
         .and_then(|ext| ext.to_str())
         .unwrap_or("txt");
-    for number in 2..10_000 {
-        let candidate = path.with_file_name(format!("{stem} ({number}).{ext}"));
-        if !planned.contains(&candidate) {
-            return candidate;
-        }
-    }
-    path
+    (2..10_000)
+        .map(|number| path.with_file_name(format!("{stem} ({number}).{ext}")))
+        .find(|candidate| !planned.contains(candidate))
+        .unwrap_or(path)
 }
 
 /// Up to three shortened failure/skip names, then `and N more`.
@@ -169,8 +161,8 @@ pub fn names_summary(paths: &[&Path]) -> String {
             let name = p
                 .file_name()
                 .and_then(|n| n.to_str())
-                .unwrap_or_else(|| p.to_str().unwrap_or("?"));
-            shorten(name, 40)
+                .or_else(|| p.to_str());
+            shorten(name.unwrap_or("?"), 40)
         })
         .collect();
     let mut text = names.join(", ");
@@ -183,13 +175,8 @@ pub fn names_summary(paths: &[&Path]) -> String {
 /// Free bytes on the volume containing `path` (walks up to the nearest existing
 /// ancestor). `None` when the platform cannot answer.
 pub fn free_space(path: &Path) -> Option<u64> {
-    let mut current = path;
-    loop {
-        if current.exists() {
-            return fs2::available_space(current).ok();
-        }
-        current = current.parent()?;
-    }
+    let existing = path.ancestors().find(|p| p.exists())?;
+    fs2::available_space(existing).ok()
 }
 
 #[cfg(test)]

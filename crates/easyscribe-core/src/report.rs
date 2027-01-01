@@ -1,8 +1,7 @@
 //! Cancellation and progress reporting shared by every long-running job.
 //!
 //! Workers get a cloneable token plus a `Reporter`. The UI
-//! implements the reporter by sending events over a channel; tests use the
-//! recording reporter below.
+//! implements the reporter by sending events over a channel.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

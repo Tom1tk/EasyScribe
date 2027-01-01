@@ -470,7 +470,6 @@ dependencies = [
  "hound",
  "libloading",
  "log",
- "regex",
  "serde",
  "serde_json",
  "sha2",
