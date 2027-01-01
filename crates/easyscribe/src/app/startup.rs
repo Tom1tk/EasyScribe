@@ -86,17 +86,13 @@ pub fn startup_error(paths: &Paths) -> Option<String> {
     let missing = paths.validate_models();
     if !missing.is_empty() {
         let mut block = String::from("Model files missing or incomplete:\n");
-        for line in missing {
-            block.push_str(&format!("  • {line}\n"));
-        }
+        block.extend(missing.iter().map(|line| format!("  • {line}\n")));
         errors.push(block.trim_end().to_owned());
     }
-    if errors.is_empty() {
-        None
-    } else {
-        Some(format!(
+    (!errors.is_empty()).then(|| {
+        format!(
             "Some program files are missing. Please download EasyScribe again.\n\n{}",
             errors.join("\n\n")
-        ))
-    }
+        )
+    })
 }
