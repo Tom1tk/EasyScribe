@@ -149,8 +149,8 @@ jobs:
             the AppImage to run with `chmod +x`.
 
             ### Notes
-            - Not tested yet on Mac and Linux: a real microphone, real graphics
-              cards, and the first start of a downloaded file.
+            - Not tested yet: recording from a microphone on Mac and Linux, and
+              graphics cards on Linux.
             - The app works fully offline. ffmpeg is restricted to local files.
             - Temporary audio is deleted after each file and again on exit.
             - **Licensing:** EasyScribe is MIT. The speech models are
