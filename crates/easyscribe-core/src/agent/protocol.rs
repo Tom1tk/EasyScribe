@@ -3,8 +3,9 @@
 //! goes to the log file.
 
 use std::io::{BufRead, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
+use std::thread::{self, Scope};
 
 use serde_json::{Map, Value, json};
 
@@ -32,63 +33,53 @@ where
     R: BufRead,
     W: Write + Send + 'static,
 {
-    let context = Context::preparing();
-    let preparing = context.clone();
-    let spawned = std::thread::Builder::new()
-        .name("AgentPrepare".into())
-        .spawn(move || preparing.finish(prepare()));
-    if let Err(error) = spawned {
-        context.finish(Err(format!("could not start: {error}")));
-    }
-
     let server = Server {
-        context: context.clone(),
-        out: Arc::new(Mutex::new(Box::new(writer))),
-        version: Arc::new(Mutex::new(SUPPORTED_VERSIONS[0].to_string())),
+        context: Context::preparing(),
+        out: Mutex::new(Box::new(writer)),
+        version: Mutex::new(SUPPORTED_VERSIONS[0]),
     };
-    let mut calls: Vec<JoinHandle<()>> = Vec::new();
-    for line in reader.lines() {
-        let Ok(line) = line else { break };
-        if line.trim().is_empty() {
-            continue;
-        }
-        if let Some(call) = server.handle_line(&line) {
-            calls.push(call);
-        }
-        calls.retain(|call| !call.is_finished());
+    // Not a scoped thread: a disconnect must not wait for the first unpack.
+    let context = server.context.clone();
+    let spawned = thread::Builder::new()
+        .name("AgentPrepare".into())
+        .spawn(move || context.finish(prepare()));
+    if let Err(error) = spawned {
+        server
+            .context
+            .finish(Err(format!("could not start: {error}")));
     }
-    log::info!("Agent disconnected; stopping the agent server");
-    context.shutdown();
-    for call in calls {
-        let _ = call.join();
-    }
+    // Leaving the scope waits for the calls, so each still gets its answer.
+    thread::scope(|calls| {
+        for line in reader.lines() {
+            let Ok(line) = line else { break };
+            if !line.trim().is_empty() {
+                server.handle_line(calls, &line);
+            }
+        }
+        log::info!("Agent disconnected; stopping the agent server");
+        server.context.shutdown();
+    });
 }
 
-#[derive(Clone)]
 struct Server {
     context: Arc<Context>,
-    out: Arc<Mutex<Box<dyn Write + Send>>>,
-    version: Arc<Mutex<String>>,
+    out: Mutex<Box<dyn Write + Send>>,
+    version: Mutex<&'static str>,
 }
 
 impl Server {
-    /// Handle one message; a tool call returns the thread it runs on.
-    fn handle_line(&self, line: &str) -> Option<JoinHandle<()>> {
-        let message: Value = match serde_json::from_str(line) {
-            Ok(message) => message,
-            Err(_) => {
-                log::warn!("Agent sent a message that is not JSON");
-                self.error(Value::Null, PARSE_ERROR, "Parse error");
-                return None;
-            }
+    /// Handle one message. A tool call runs on its own thread in `calls`.
+    fn handle_line<'scope>(&'scope self, calls: &'scope Scope<'scope, '_>, line: &str) {
+        let Ok(message) = serde_json::from_str::<Value>(line) else {
+            log::warn!("Agent sent a message that is not JSON");
+            return self.error(Value::Null, PARSE_ERROR, "Parse error");
         };
         let Some(object) = message.as_object() else {
-            self.error(
+            return self.error(
                 Value::Null,
                 INVALID_REQUEST,
                 "Expected one JSON-RPC object per line",
             );
-            return None;
         };
         let id = object.get("id").cloned();
         let Some(method) = object.get("method").and_then(Value::as_str) else {
@@ -100,21 +91,19 @@ impl Server {
                 );
             }
             // Otherwise a response to a request we never send: ignore it.
-            return None;
+            return;
         };
         let params = object.get("params").cloned().unwrap_or(Value::Null);
         let Some(id) = id else {
-            self.notification(method, &params);
-            return None;
+            return self.notification(method, &params);
         };
         match method {
             "initialize" => self.initialize(id, &params),
             "ping" => self.result(id, json!({})),
             "tools/list" => self.result(id, json!({"tools": tools::definitions()})),
-            "tools/call" => return self.tools_call(id, params),
+            "tools/call" => self.tools_call(calls, id, &params),
             _ => self.error(id, METHOD_NOT_FOUND, &format!("Method not found: {method}")),
         }
-        None
     }
 
     fn notification(&self, method: &str, params: &Value) {
@@ -132,10 +121,10 @@ impl Server {
     fn initialize(&self, id: Value, params: &Value) {
         let asked = params["protocolVersion"].as_str().unwrap_or_default();
         let version = SUPPORTED_VERSIONS
-            .iter()
-            .find(|version| **version == asked)
-            .unwrap_or(&SUPPORTED_VERSIONS[0]);
-        *lock(&self.version) = (*version).to_string();
+            .into_iter()
+            .find(|version| *version == asked)
+            .unwrap_or(SUPPORTED_VERSIONS[0]);
+        *lock(&self.version) = version;
         let client = params["clientInfo"]["name"]
             .as_str()
             .unwrap_or("an unnamed app");
@@ -155,37 +144,48 @@ impl Server {
         );
     }
 
-    fn tools_call(&self, id: Value, params: Value) -> Option<JoinHandle<()>> {
+    fn tools_call<'scope>(
+        &'scope self,
+        calls: &'scope Scope<'scope, '_>,
+        id: Value,
+        params: &Value,
+    ) {
         let Some(name) = params["name"].as_str().map(str::to_string) else {
-            self.error(id, INVALID_PARAMS, "tools/call needs a tool 'name'");
-            return None;
+            return self.error(id, INVALID_PARAMS, "tools/call needs a tool 'name'");
         };
-        let args = match &params["arguments"] {
-            Value::Null => Map::new(),
-            Value::Object(args) => args.clone(),
-            _ => {
-                self.error(id, INVALID_PARAMS, "'arguments' must be an object");
-                return None;
-            }
+        let arguments = &params["arguments"];
+        let args = if arguments.is_null() {
+            Some(Map::new())
+        } else {
+            arguments.as_object().cloned()
         };
-        let token = params["_meta"]["progressToken"].clone();
-        let server = self.clone();
+        let Some(args) = args else {
+            return self.error(id, INVALID_PARAMS, "'arguments' must be an object");
+        };
+        let token = Some(params["_meta"]["progressToken"].clone())
+            .filter(|token| token.is_string() || token.is_number());
         let reply_id = id.clone();
-        let spawned = std::thread::Builder::new()
+        let spawned = thread::Builder::new()
             .name("AgentCall".into())
-            .spawn(move || server.run_tool(reply_id, &name, &args, token));
-        match spawned {
-            Ok(handle) => Some(handle),
-            Err(error) => {
-                self.result(id, error_result(&format!("EasyScribe is busy: {error}")));
-                None
-            }
+            .spawn_scoped(calls, move || {
+                // A panic in one call must not make the scope panic, which
+                // would change how the server ends.
+                let call = AssertUnwindSafe(|| self.run_tool(reply_id, &name, &args, token));
+                drop(catch_unwind(call));
+            });
+        if let Err(error) = spawned {
+            self.result(id, error_result(&format!("EasyScribe is busy: {error}")));
         }
     }
 
-    fn run_tool(&self, id: Value, name: &str, args: &Map<String, Value>, token: Value) {
+    fn run_tool(&self, id: Value, name: &str, args: &Map<String, Value>, token: Option<Value>) {
         log::info!("Agent called {name}");
-        let mut progress = ProgressSender::new(self, token);
+        let mut progress = ProgressSender {
+            server: self,
+            token,
+            count: 0,
+            last: String::new(),
+        };
         let outcome = tools::call(&self.context, name, args, &mut |fraction, status| {
             progress.send(fraction, status);
         });
@@ -196,7 +196,7 @@ impl Server {
                     "content": [{"type": "text", "text": text}],
                     "isError": false,
                 });
-                if lock(&self.version).as_str() >= STRUCTURED_SINCE {
+                if *lock(&self.version) >= STRUCTURED_SINCE {
                     result["structuredContent"] = value;
                 }
                 self.result(id, result);
@@ -248,27 +248,18 @@ fn error_result(message: &str) -> Value {
 /// step and its percentage.
 struct ProgressSender<'a> {
     server: &'a Server,
-    token: Value,
+    token: Option<Value>,
     count: u64,
-    last: Option<String>,
+    last: String,
 }
 
-impl<'a> ProgressSender<'a> {
-    fn new(server: &'a Server, token: Value) -> Self {
-        Self {
-            server,
-            token,
-            count: 0,
-            last: None,
-        }
-    }
-
+impl ProgressSender<'_> {
     fn send(&mut self, fraction: f64, status: &str) {
-        if !(self.token.is_string() || self.token.is_number()) {
+        let Some(token) = &self.token else {
             return;
-        }
+        };
         let message = format!("{status} ({:.0}%)", fraction * 100.0);
-        if self.last.as_deref() == Some(message.as_str()) {
+        if self.last == message {
             return;
         }
         self.count += 1;
@@ -276,12 +267,12 @@ impl<'a> ProgressSender<'a> {
             "jsonrpc": "2.0",
             "method": "notifications/progress",
             "params": {
-                "progressToken": self.token,
+                "progressToken": token,
                 "progress": self.count,
                 "message": message,
             },
         }));
-        self.last = Some(message);
+        self.last = message;
     }
 }
 
@@ -394,6 +385,22 @@ mod tests {
             .iter()
             .find(|message| message["id"] == id)
             .unwrap_or_else(|| panic!("no reply to {id}: {messages:?}"))
+    }
+
+    #[test]
+    fn a_disconnect_does_not_wait_for_preparation() {
+        let (release, blocked) = std::sync::mpsc::channel::<()>();
+        let started = std::time::Instant::now();
+        serve(
+            std::io::empty(),
+            std::io::sink(),
+            Box::new(move || {
+                let _ = blocked.recv_timeout(std::time::Duration::from_secs(20));
+                Err("released".into())
+            }),
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        drop(release);
     }
 
     #[test]
