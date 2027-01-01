@@ -177,7 +177,7 @@ pub fn recording(s: &AppState) -> Screen {
     } else {
         title
     };
-    let pause = if s.record_paused { "Resume" } else { "Pause" };
+    let pause = if s.record_paused() { "Resume" } else { "Pause" };
     (
         full_page("recording", parts),
         note(words),
@@ -202,7 +202,7 @@ pub fn recording(s: &AppState) -> Screen {
 
 /// What the recorder is doing, for the heading and the bottom bar.
 fn title(s: &AppState) -> String {
-    if s.record_paused {
+    if s.record_paused() {
         return "Paused".into();
     }
     match &s.activity {
@@ -212,7 +212,7 @@ fn title(s: &AppState) -> String {
 }
 
 fn meter(s: &AppState) -> El {
-    let (ink, level) = if s.record_paused {
+    let (ink, level) = if s.record_paused() {
         (C.amber_ink, 0.0)
     } else {
         (C.coral_ink, s.level)

@@ -1,4 +1,5 @@
 use super::*;
+use crate::workers::BatchEnd;
 use easyscribe_core::Reporter as _;
 
 fn test_state() -> AppState {
@@ -13,6 +14,15 @@ fn test_state() -> AppState {
     })
 }
 
+/// A recording that is running, without a worker or a microphone.
+fn recording_job() -> AppState {
+    let mut state = test_state();
+    state.job = Job::Record;
+    state.cancel = Some(CancelToken::new());
+    state.activity = Some(Activity::default());
+    state
+}
+
 #[test]
 fn start_without_files_does_nothing() {
     let mut state = test_state();
@@ -22,23 +32,21 @@ fn start_without_files_does_nothing() {
 
 #[test]
 fn pause_freezes_and_resumes_a_recording() {
-    let mut state = test_state();
-    state.ui = UiState::Recording;
+    let mut state = recording_job();
     state.record_capturing = true;
     let pause = PauseToken::new();
     state.record_pause = Some(pause.clone());
-    state.activity = Some(Activity::default());
     state.timer_seconds = 12.0;
 
     state.toggle_pause();
-    assert!(state.record_paused);
+    assert!(state.record_paused());
     assert!(pause.is_paused());
     let activity = state.activity.as_ref().expect("activity");
     assert_eq!(activity.title, "Recording paused");
     assert_eq!(state.level, 0.0);
 
     state.toggle_pause();
-    assert!(!state.record_paused);
+    assert!(!state.record_paused());
     assert!(!pause.is_paused());
     assert_eq!(
         state.activity.as_ref().expect("activity").title,
@@ -49,28 +57,18 @@ fn pause_freezes_and_resumes_a_recording() {
     state.cancel = Some(CancelToken::new());
     state.cancel.as_ref().unwrap().cancel();
     state.toggle_pause();
-    assert!(!state.record_paused);
+    assert!(!state.record_paused());
 }
 
 #[test]
 fn finished_recording_clears_pause_state() {
-    let mut state = test_state();
-    state.ui = UiState::Recording;
+    let mut state = recording_job();
     state.record_capturing = true;
-    state.record_paused = true;
     let pause = PauseToken::new();
     pause.pause();
     state.record_pause = Some(pause.clone());
-    state.activity = Some(Activity::default());
-    state.finish_recording(workers::RecordDone {
-        audio: None,
-        transcript: None,
-        error: None,
-        mic_error: false,
-        model_error: false,
-        cancelled: true,
-    });
-    assert!(!state.record_paused);
+    state.finish_recording(workers::RecordEnd::Cancelled);
+    assert!(!state.record_paused());
     assert!(!state.record_capturing);
     assert!(state.record_pause.is_none());
     assert!(!pause.is_paused());
@@ -78,32 +76,34 @@ fn finished_recording_clears_pause_state() {
 
 #[test]
 fn cancelled_recording_before_capture_is_not_an_error() {
-    let mut state = test_state();
-    state.ui = UiState::Recording;
-    state.cancel = Some(CancelToken::new());
+    let mut state = recording_job();
     state.cancel.as_ref().unwrap().cancel();
-    state.activity = Some(Activity::default());
-    state.finish_recording(workers::RecordDone {
-        audio: None,
-        transcript: None,
-        error: None,
-        mic_error: false,
-        model_error: false,
-        cancelled: true,
-    });
-    assert_eq!(state.ui, UiState::Idle);
+    state.finish_recording(workers::RecordEnd::Cancelled);
+    assert!(state.idle());
     let activity = state.activity.expect("activity");
     assert_eq!(activity.title, "Recording cancelled");
     assert!(activity.message.is_none());
 }
 
 #[test]
+fn the_best_quality_run_after_a_recording_starts_from_idle() {
+    let mut state = recording_job();
+    // No such file, so the next job ends at its first check and starts no worker.
+    state.finish_recording(workers::RecordEnd::Saved {
+        audio: state.paths.temp_dir.join("missing.wav"),
+        transcript: None,
+        transcript_error: None,
+    });
+    assert!(state.idle());
+}
+
+#[test]
 fn mode_switch_is_blocked_while_running() {
     let mut state = test_state();
-    state.ui = UiState::Running;
+    state.cancel = Some(CancelToken::new());
     state.switch_mode(Mode::Record);
     assert_eq!(state.mode, Mode::Files);
-    state.ui = UiState::Idle;
+    state.cancel = None;
     state.switch_mode(Mode::Record);
     assert_eq!(state.mode, Mode::Record);
 }
@@ -194,7 +194,7 @@ fn running_job(names: &[&str]) -> AppState {
     let mut state = test_state();
     state.files = names.iter().map(|n| FileEntry::new(n.into())).collect();
     state.job = Job::Files;
-    state.ui = UiState::Running;
+    state.cancel = Some(CancelToken::new());
     state.activity = Some(Activity::default());
     state
 }
@@ -205,13 +205,12 @@ fn save(state: &mut AppState, index: usize, output: PathBuf) {
     state.apply(Event::FileSaved { input, output });
 }
 
-fn finish(state: &mut AppState, cancelled: bool, fatal: Option<String>) {
+fn finish(state: &mut AppState, end: BatchEnd) {
     state.apply(Event::BatchDone(workers::BatchDone {
         saved: Vec::new(),
         failed: Vec::new(),
-        cancelled,
-        fatal,
         recording_segments: None,
+        end,
     }));
 }
 
@@ -223,11 +222,11 @@ fn files_result_offers_the_rename_row_for_one_transcript() {
     let mut state = running_job(&["Team meeting.m4a"]);
     assert_eq!(state.phase(), Phase::Working);
     save(&mut state, 0, transcript.clone());
-    finish(&mut state, false, None);
-    assert_eq!(state.ui, UiState::Idle);
+    finish(&mut state, BatchEnd::Finished);
+    assert!(state.idle());
     assert_eq!(state.phase(), Phase::Finished(Outcome::Done));
     assert_eq!(state.activity.as_ref().unwrap().title, "Transcript ready");
-    assert!(state.rename_visible);
+    assert!(state.rename_visible());
     assert_eq!(state.last_transcript.as_deref(), Some(transcript.as_path()));
 }
 
@@ -236,13 +235,13 @@ fn a_second_try_adds_to_the_first_result() {
     let mut state = running_job(&["a.wav", "b.wav"]);
     save(&mut state, 0, "a.txt".into());
     state.files[1].state = FileState::Failed;
-    finish(&mut state, false, None);
+    finish(&mut state, BatchEnd::Finished);
     assert_eq!(state.phase(), Phase::Finished(Outcome::Partial));
     assert!(state.can_retry());
 
-    state.ui = UiState::Running;
+    state.cancel = Some(CancelToken::new());
     save(&mut state, 1, "b.txt".into());
-    finish(&mut state, false, None);
+    finish(&mut state, BatchEnd::Finished);
     assert_eq!(state.phase(), Phase::Finished(Outcome::Done));
     assert_eq!(
         state.activity.as_ref().unwrap().title,
@@ -253,11 +252,11 @@ fn a_second_try_adds_to_the_first_result() {
 #[test]
 fn stopped_and_fatal_jobs_have_their_own_outcome() {
     let mut state = running_job(&["a.wav"]);
-    finish(&mut state, true, None);
+    finish(&mut state, BatchEnd::Stopped);
     assert_eq!(state.phase(), Phase::Finished(Outcome::Stopped));
 
     let mut state = running_job(&["a.wav"]);
-    finish(&mut state, false, Some("missing".into()));
+    finish(&mut state, BatchEnd::Fatal("missing".into()));
     assert_eq!(state.phase(), Phase::Finished(Outcome::Fatal));
     assert!(!state.can_retry());
 }
@@ -270,7 +269,7 @@ fn starting_over_or_changing_tab_drops_finished_files_only() {
         let mut state = running_job(&["a.wav", "b.wav"]);
         save(&mut state, 0, "a.txt".into());
         state.files[1].state = FileState::Failed;
-        finish(&mut state, false, None);
+        finish(&mut state, BatchEnd::Finished);
         leave(&mut state);
         assert_eq!(state.phase(), Phase::SetUp);
         assert_eq!(state.files.len(), 1);
@@ -290,6 +289,23 @@ fn speaker_names_close_the_log() {
     state.apply(Event::AskNames(preview, std::sync::mpsc::sync_channel(1).0));
     assert_eq!(state.phase(), Phase::Naming);
     assert!(!state.log_open);
+}
+
+#[test]
+fn a_question_for_names_after_stop_is_dropped() {
+    let mut state = running_job(&["a.wav"]);
+    let stop = CancelToken::new();
+    stop.cancel();
+    state.cancel = Some(stop);
+    let preview = SpeakerPreview {
+        speaker_map: HashMap::new(),
+        clips: HashMap::new(),
+        shares: HashMap::new(),
+    };
+    let (reply, answer) = std::sync::mpsc::sync_channel(1);
+    state.apply(Event::AskNames(preview, reply));
+    assert!(state.naming.is_none());
+    assert!(answer.recv().is_err());
 }
 
 #[test]
@@ -314,7 +330,7 @@ fn rename_commits_all_targets_and_reports_success() {
     state.last_recording = Some(audio.clone());
     state.last_transcript = Some(transcript.clone());
     state.prepare_rename();
-    assert!(state.rename_visible);
+    assert!(state.rename_visible());
     state.rename_edit.text = "Team meeting".into();
     state.commit_rename();
     assert!(dir.path().join("Team meeting.wav").exists());
@@ -357,7 +373,7 @@ fn the_speech_device_is_saved_and_the_cards_arrive() {
 #[test]
 fn log_lines_start_with_the_time() {
     let (tx, rx) = mpsc::channel();
-    let reporter = UiReporter { tx, waker: None };
+    let reporter = Outbox::new(tx, None);
     for line in ["[Done] Saved", "", "───"] {
         reporter.log(line);
     }

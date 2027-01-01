@@ -49,29 +49,22 @@ impl AppState {
             preparing.progress = 0.0;
             preparing.stage = "Preparing EasyScribe".into();
         }
-        let tx = self.tx.clone();
-        let waker = self.waker.clone();
+        let outbox = self.outbox();
         std::thread::spawn(move || {
             let mut last = -1.0_f32;
             let result = payload::prepare_with_progress(|stage, progress| {
                 if progress - last >= 0.003 || progress >= 1.0 {
                     last = progress;
-                    let _ = tx.send(Event::Preparing {
+                    outbox.send(Event::Preparing {
                         stage: stage.to_owned(),
                         progress,
                     });
-                    if let Some(wake) = &waker {
-                        wake();
-                    }
                 }
             });
-            let _ = match result {
-                Ok(prepared) => tx.send(Event::Prepared(prepared)),
-                Err(error) => tx.send(Event::PrepareFailed(error.to_string())),
-            };
-            if let Some(wake) = &waker {
-                wake();
-            }
+            outbox.send(match result {
+                Ok(prepared) => Event::Prepared(prepared),
+                Err(error) => Event::PrepareFailed(error.to_string()),
+            });
         });
     }
 
@@ -162,13 +155,8 @@ impl AppState {
         if self.cards.is_some() {
             return;
         }
-        let (paths, tx, waker) = (self.paths.clone(), self.tx.clone(), self.waker.clone());
-        std::thread::spawn(move || {
-            let _ = tx.send(Event::Cards(gpu::cards(&paths).to_vec()));
-            if let Some(waker) = waker {
-                waker();
-            }
-        });
+        let (paths, outbox) = (self.paths.clone(), self.outbox());
+        std::thread::spawn(move || outbox.send(Event::Cards(gpu::cards(&paths).to_vec())));
     }
 
     /// Save what transcribes files. On failure the old choice stays.

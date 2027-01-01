@@ -9,7 +9,7 @@ use super::record::live_words;
 use super::{Screen, action, note, page, percent, recordings};
 use crate::app::{
     Activity, AppState, BarMode, FileEntry, FileState, Job, MessageKind, NOT_READABLE, NamingRow,
-    Outcome, Tone, file_name,
+    Outcome, file_name,
 };
 use crate::theme::{C, metric, type_};
 use crate::widgets::{
@@ -68,11 +68,11 @@ pub fn working(s: &AppState) -> Screen {
     } else {
         String::new()
     };
-    let color = if activity.tone == Tone::Amber {
-        C.amber
-    } else {
-        C.teal
-    };
+    let finding_speakers = matches!(
+        activity.status,
+        Status::IdentifyingSpeakers | Status::NamingSpeakers
+    );
+    let color = if finding_speakers { C.amber } else { C.teal };
     let bar = progress_bar(&title, done, color);
     let top = row()
         .w_full()
@@ -154,7 +154,7 @@ pub fn finished(s: &AppState, outcome: Outcome) -> Screen {
     let mut parts = vec![col().w_full().gap(4.0).child(title).children(detail)];
     parts.extend(message(activity));
     parts.extend(file_card(s));
-    parts.extend(s.rename_visible.then(|| rename(s)));
+    parts.extend(s.rename_visible().then(|| rename(s)));
     if let Some(find) = &s.find_card {
         parts.push(offer(
             s,

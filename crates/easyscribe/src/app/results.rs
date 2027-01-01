@@ -3,10 +3,11 @@
 use std::path::{Path, PathBuf};
 
 use easyscribe_core::diarizer;
-use easyscribe_core::{audio, outputs, rename, transcriber};
+use easyscribe_core::{audio, outputs, rename, transcript};
 use rune::TextEdit;
 
 use super::*;
+use crate::workers::{BatchEnd, FindEnd, RecordEnd};
 
 pub const NOT_READABLE: &str = "The file may be damaged or have no sound. Open the log to see why.";
 
@@ -16,11 +17,16 @@ impl AppState {
         if self.naming.is_some() {
             return Phase::Naming;
         }
-        match (self.ui, &self.activity) {
-            (UiState::Running, _) => Phase::Working,
-            (UiState::Recording, _) => Phase::Recording,
-            (UiState::Idle, None) => Phase::SetUp,
-            (UiState::Idle, Some(activity)) => Phase::Finished(activity.outcome),
+        if !self.idle() {
+            return if self.job == Job::Record {
+                Phase::Recording
+            } else {
+                Phase::Working
+            };
+        }
+        match &self.activity {
+            None => Phase::SetUp,
+            Some(activity) => Phase::Finished(activity.outcome),
         }
     }
 
@@ -64,15 +70,13 @@ impl AppState {
         self.job == Job::Record && self.phase() == Phase::Finished(Outcome::Done)
     }
 
-    fn end_job(&mut self, title: &str, tone: Tone, outcome: Outcome) -> &mut Activity {
+    fn end_job(&mut self, title: &str, outcome: Outcome) -> &mut Activity {
         self.changed_at = Instant::now();
-        self.ui = UiState::Idle;
         self.cancel = None;
-        self.rename_visible = false;
+        self.rename_targets.clear();
         self.find_card = None;
         self.activity.insert(Activity {
             title: title.into(),
-            tone,
             outcome,
             ..Activity::default()
         })
@@ -103,94 +107,95 @@ impl AppState {
         }
 
         let transcripts = outputs::plural(saved.len(), "transcript");
-        if let Some(fatal) = done.fatal {
-            let activity = self.end_job(
-                "EasyScribe could not continue",
-                Tone::Crimson,
-                Outcome::Fatal,
-            );
-            activity.detail = "A program file is missing. Please download EasyScribe again.".into();
-            activity.message = Some((fatal, MessageKind::Error));
-        } else if done.cancelled {
-            self.end_job("Stopped", Tone::Muted, Outcome::Stopped)
-                .detail = if saved.is_empty() {
-                "No transcript was saved.".into()
-            } else {
-                format!("{transcripts} saved before you stopped.")
-            };
-        } else if saved.is_empty() {
-            let rows = self.shows_file_rows();
-            let activity = self.end_job("Transcription failed", Tone::Crimson, Outcome::Failed);
-            if !rows {
-                activity.message = Some((NOT_READABLE.into(), MessageKind::Error));
+        match done.end {
+            BatchEnd::Fatal(error) => {
+                let activity = self.end_job("EasyScribe could not continue", Outcome::Fatal);
+                activity.detail =
+                    "A program file is missing. Please download EasyScribe again.".into();
+                activity.message = Some((error, MessageKind::Error));
             }
-        } else if failed > 0 {
-            self.end_job(
-                &format!("{transcripts} ready, {failed} failed"),
-                Tone::Ink,
-                Outcome::Partial,
-            )
-            .detail = saved_in(&saved);
-        } else {
-            let title = if saved.len() == 1 {
-                "Transcript ready".into()
-            } else {
-                format!("{transcripts} ready")
-            };
-            self.end_job(&title, Tone::Green, Outcome::Done).detail = saved_in(&saved);
-            if self.job == Job::BestQuality {
-                self.offer_find_speakers();
+            BatchEnd::Stopped => {
+                self.end_job("Stopped", Outcome::Stopped).detail = if saved.is_empty() {
+                    "No transcript was saved.".into()
+                } else {
+                    format!("{transcripts} saved before you stopped.")
+                };
+            }
+            BatchEnd::Finished if saved.is_empty() => {
+                let rows = self.shows_file_rows();
+                let activity = self.end_job("Transcription failed", Outcome::Failed);
+                if !rows {
+                    activity.message = Some((NOT_READABLE.into(), MessageKind::Error));
+                }
+            }
+            BatchEnd::Finished if failed > 0 => {
+                self.end_job(
+                    &format!("{transcripts} ready, {failed} failed"),
+                    Outcome::Partial,
+                )
+                .detail = saved_in(&saved);
+            }
+            BatchEnd::Finished => {
+                let title = if saved.len() == 1 {
+                    "Transcript ready".into()
+                } else {
+                    format!("{transcripts} ready")
+                };
+                self.end_job(&title, Outcome::Done).detail = saved_in(&saved);
+                if self.job == Job::BestQuality {
+                    self.offer_find_speakers();
+                }
             }
         }
         self.prepare_rename();
     }
 
-    pub(super) fn finish_recording(&mut self, done: workers::RecordDone) {
+    pub(super) fn finish_recording(&mut self, end: RecordEnd) {
         self.record_capturing = false;
-        self.record_paused = false;
         if let Some(pause) = self.record_pause.take() {
             pause.resume();
         }
         self.level = 0.0;
         self.live_open.clear();
 
-        if done.cancelled {
-            self.end_job("Recording cancelled", Tone::Muted, Outcome::Stopped)
-                .detail = "Nothing was saved.".into();
-            return;
-        }
-        let usable = done
-            .audio
-            .clone()
-            .filter(|_| done.error.is_none() || !(done.mic_error || done.model_error));
-        let Some(audio) = usable else {
-            let error = done
-                .error
-                .unwrap_or_else(|| "The recording was not saved.".into());
-            self.end_job("Could not record", Tone::Crimson, Outcome::Failed)
-                .message = Some((error, MessageKind::Error));
-            return;
+        let (audio, transcript, transcript_error) = match end {
+            RecordEnd::Saved {
+                audio,
+                transcript,
+                transcript_error,
+            } => (audio, transcript, transcript_error),
+            RecordEnd::Cancelled => {
+                self.end_job("Recording cancelled", Outcome::Stopped).detail =
+                    "Nothing was saved.".into();
+                return;
+            }
+            RecordEnd::Failed { error } => {
+                self.end_job("Could not record", Outcome::Failed).message =
+                    Some((error, MessageKind::Error));
+                return;
+            }
         };
 
         self.last_output_folder = audio.parent().map(Path::to_path_buf);
         self.last_recording = Some(audio);
-        self.last_transcript = done.transcript;
+        self.last_transcript = transcript;
         if self.record_mode == RecordMode::Best {
             // The recording result is not shown: run the accurate pipeline now.
-            self.ui = UiState::Idle;
+            // It only starts from idle, so the recording job ends here.
+            self.cancel = None;
             self.start_best_quality();
             return;
         }
 
         let folder = self.folder_text();
         let live = self.last_transcript.is_some();
-        let activity = self.end_job("Recording saved", Tone::Green, Outcome::Done);
+        let activity = self.end_job("Recording saved", Outcome::Done);
         activity.detail = if live {
             format!("The audio and the live transcript are in {folder}")
         } else {
             format!("No speech was heard, so there is no live transcript. The audio is in {folder}")
         };
-        activity.message = done.error.map(|error| (error, MessageKind::Error));
+        activity.message = transcript_error.map(|error| (error, MessageKind::Error));
         self.prepare_rename();
     }
 
@@ -199,38 +204,36 @@ impl AppState {
         outputs::shorten(&folder.display().to_string(), 90)
     }
 
-    pub(super) fn finish_find(&mut self, done: workers::FindDone) {
-        if let Some(output) = done.output {
-            let name = outputs::shorten(&file_name(&output), 70);
-            self.last_output_folder = output.parent().map(Path::to_path_buf);
-            self.last_transcript = Some(output);
-            let activity = self.end_job("Speakers added", Tone::Green, Outcome::Done);
-            activity.detail = format!("{name} · took {}", outputs::fmt_took(done.took));
-            activity.message = Some((
-                "The first transcript without names is kept too.".into(),
-                MessageKind::Info,
-            ));
-        } else if done.cancelled {
-            self.end_job("Stopped", Tone::Muted, Outcome::Stopped)
-                .detail = "No names were added. Your transcript is unchanged.".into();
-        } else {
-            let error = done.error.unwrap_or_else(|| "Unknown error".into());
-            let activity = self.end_job(
-                "Could not find the speakers",
-                Tone::Crimson,
-                Outcome::Failed,
-            );
-            activity.detail = "Your transcript is unchanged.".into();
-            activity.message = Some((
-                format!("{error}\nOpen the log to see why."),
-                MessageKind::Error,
-            ));
+    pub(super) fn finish_find(&mut self, end: FindEnd, took: f64) {
+        match end {
+            FindEnd::Saved(output) => {
+                let name = outputs::shorten(&file_name(&output), 70);
+                self.last_output_folder = output.parent().map(Path::to_path_buf);
+                self.last_transcript = Some(output);
+                let activity = self.end_job("Speakers added", Outcome::Done);
+                activity.detail = format!("{name} · took {}", outputs::fmt_took(took));
+                activity.message = Some((
+                    "The first transcript without names is kept too.".into(),
+                    MessageKind::Info,
+                ));
+            }
+            FindEnd::Cancelled => {
+                self.end_job("Stopped", Outcome::Stopped).detail =
+                    "No names were added. Your transcript is unchanged.".into();
+            }
+            FindEnd::Failed(error) => {
+                let activity = self.end_job("Could not find the speakers", Outcome::Failed);
+                activity.detail = "Your transcript is unchanged.".into();
+                activity.message = Some((
+                    format!("{error}\nOpen the log to see why."),
+                    MessageKind::Error,
+                ));
+            }
         }
         self.prepare_rename();
     }
 
     pub fn prepare_rename(&mut self) {
-        self.rename_visible = false;
         self.rename_targets.clear();
         let recording = self
             .last_recording
@@ -264,7 +267,6 @@ impl AppState {
         self.rename_note = note.into();
         self.rename_note_tone = Tone::Muted;
         self.rename_targets = targets;
-        self.rename_visible = true;
     }
 
     pub fn commit_rename(&mut self) {
@@ -324,7 +326,7 @@ impl AppState {
             return None;
         }
         let duration = audio::wav_duration(self.last_recording.as_ref()?).ok()?;
-        let speech = transcriber::transcript_speech_seconds(&self.last_segments).min(duration);
+        let speech = transcript::speech_seconds(&self.last_segments).min(duration);
         let estimate = outputs::capitalize_first(&diarizer::fmt_estimate(
             diarizer::estimate_seconds(&self.paths, duration, Some(speech)),
         ));
