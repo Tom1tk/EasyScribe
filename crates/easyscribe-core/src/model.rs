@@ -74,42 +74,32 @@ pub enum Status {
 impl Status {
     /// The name used by logs and agents.
     pub fn name(self) -> &'static str {
-        match self {
-            Status::Ready => "Ready",
-            Status::LoadingModel => "Loading Model",
-            Status::ExtractingAudio => "Extracting Audio",
-            Status::Transcribing => "Transcribing",
-            Status::IdentifyingSpeakers => "Identifying Speakers",
-            Status::NamingSpeakers => "Naming Speakers",
-            Status::WritingTranscript => "Writing Transcript",
-            Status::Recording => "Recording",
-            Status::Finishing => "Finishing",
-            Status::SavingRecording => "Saving Recording",
-            Status::Cancelling => "Cancelling…",
-            Status::Done => "Done",
-            Status::Cancelled => "Cancelled",
-            Status::Failed => "Failed",
-        }
+        self.words().0
     }
 
     /// The plain-language title the window shows for this status. Agents
     /// get the same words through `get_job`.
     pub fn title(self) -> &'static str {
+        self.words().1
+    }
+
+    /// (name, title)
+    fn words(self) -> (&'static str, &'static str) {
         match self {
-            Status::Ready => "Ready",
-            Status::LoadingModel => "Getting ready",
-            Status::ExtractingAudio => "Reading the audio",
-            Status::Transcribing => "Transcribing",
-            Status::IdentifyingSpeakers => "Finding the speakers",
-            Status::NamingSpeakers => "Waiting for speaker names",
-            Status::WritingTranscript => "Saving the transcript",
-            Status::Recording => "Recording",
-            Status::Finishing => "Finishing the last words",
-            Status::SavingRecording => "Saving the recording",
-            Status::Cancelling => "Stopping…",
-            Status::Done => "Done",
-            Status::Cancelled => "Stopped",
-            Status::Failed => "Something went wrong",
+            Status::Ready => ("Ready", "Ready"),
+            Status::LoadingModel => ("Loading Model", "Getting ready"),
+            Status::ExtractingAudio => ("Extracting Audio", "Reading the audio"),
+            Status::Transcribing => ("Transcribing", "Transcribing"),
+            Status::IdentifyingSpeakers => ("Identifying Speakers", "Finding the speakers"),
+            Status::NamingSpeakers => ("Naming Speakers", "Waiting for speaker names"),
+            Status::WritingTranscript => ("Writing Transcript", "Saving the transcript"),
+            Status::Recording => ("Recording", "Recording"),
+            Status::Finishing => ("Finishing", "Finishing the last words"),
+            Status::SavingRecording => ("Saving Recording", "Saving the recording"),
+            Status::Cancelling => ("Cancelling…", "Stopping…"),
+            Status::Done => ("Done", "Done"),
+            Status::Cancelled => ("Cancelled", "Stopped"),
+            Status::Failed => ("Failed", "Something went wrong"),
         }
     }
 }

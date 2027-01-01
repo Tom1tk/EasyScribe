@@ -1,7 +1,5 @@
 //! The speech detector (Silero VAD through sherpa-onnx).
 
-use std::path::Path;
-
 use sherpa_rs::silero_vad::{SileroVad, SileroVadConfig};
 
 use crate::config::VAD_SAMPLE_RATE;
@@ -22,8 +20,16 @@ pub fn build_vad_with(
             paths.vad_model.display()
         )));
     }
+    // A lossy conversion of invalid UTF-8 would make sherpa-onnx open a
+    // different, usually missing, file.
+    let Some(model) = paths.vad_model.to_str() else {
+        return Err(Error::ModelNotFound(format!(
+            "The VAD model path is not valid UTF-8: {}",
+            paths.vad_model.display()
+        )));
+    };
     let config = SileroVadConfig {
-        model: model_path(&paths.vad_model, "VAD model")?,
+        model: model.to_owned(),
         min_silence_duration,
         min_speech_duration,
         max_speech_duration: MAX_SPEECH_SECONDS,
@@ -36,17 +42,6 @@ pub fn build_vad_with(
     };
     SileroVad::new(config, buffer_seconds)
         .map_err(|e| Error::Transcription(format!("Could not create VAD: {e}")))
-}
-
-/// Convert a model path without silently replacing invalid UTF-8. A lossy
-/// path would make sherpa-onnx open a different (usually missing) file.
-fn model_path(path: &Path, label: &str) -> Result<String> {
-    path.to_str().map(str::to_owned).ok_or_else(|| {
-        Error::ModelNotFound(format!(
-            "The {label} path is not valid UTF-8: {}",
-            path.display()
-        ))
-    })
 }
 
 pub(crate) fn drain_vad(detector: &mut SileroVad, bounds: &mut Vec<(usize, usize)>) {

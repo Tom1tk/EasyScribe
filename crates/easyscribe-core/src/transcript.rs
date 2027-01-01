@@ -7,55 +7,65 @@ use std::path::Path;
 use crate::model::{AssignedSegment, Segment, Turn};
 use crate::{Error, Result};
 
-pub const BLOCK_GAP_SEC: f64 = 2.0;
+const BLOCK_GAP_SEC: f64 = 2.0;
 
 /// `HH:MM:SS`, as used in transcript timestamps.
-pub fn format_hms(seconds: f64) -> String {
+fn format_hms(seconds: f64) -> String {
     let total = seconds.max(0.0) as u64;
-    let h = total / 3600;
-    let m = (total % 3600) / 60;
-    let s = total % 60;
+    let (h, m, s) = (total / 3600, (total % 3600) / 60, total % 60);
     format!("{h:02}:{m:02}:{s:02}")
 }
 
-/// Join raw segments into the plain transcript. Without timestamps every
-/// segment is joined with one space. With timestamps, a new block starts when
-/// the silence before a segment is at least 2.0 s; blocks are separated by a
-/// blank line.
-pub fn build_plain_transcript(segments: &[Segment], add_timestamps: bool) -> String {
-    if segments.is_empty() {
-        return String::new();
-    }
-    if !add_timestamps {
-        return segments
-            .iter()
-            .map(|s| s.text.as_str())
-            .collect::<Vec<_>>()
-            .join(" ");
-    }
+#[derive(Clone, Copy)]
+enum Style<'a> {
+    Plain,
+    /// Speaker-labelled, with the name to show for each speaker id.
+    Speakers(&'a HashMap<String, String>),
+}
 
-    let mut blocks: Vec<(f64, Vec<&str>)> = Vec::new();
-    let mut block_start = segments[0].start;
-    let mut block_texts: Vec<&str> = Vec::new();
+/// Group `(speaker id, text, start, end)` lines into blocks separated by a
+/// blank line. A new block starts when the speaker shown changes and, with
+/// timestamps, when the silence before a line is at least 2.0 s.
+fn build<'a>(
+    lines: impl Iterator<Item = (&'a str, &'a str, f64, f64)>,
+    style: Style<'a>,
+    add_timestamps: bool,
+) -> String {
+    let mut blocks: Vec<(Option<&str>, f64, Vec<&str>)> = Vec::new();
     let mut prev_end = 0.0;
-
-    for seg in segments {
-        if !block_texts.is_empty() && (seg.start - prev_end) >= BLOCK_GAP_SEC {
-            blocks.push((block_start, std::mem::take(&mut block_texts)));
-            block_start = seg.start;
+    for (id, text, start, end) in lines {
+        let name = match style {
+            Style::Plain => None,
+            Style::Speakers(names) => Some(names.get(id).map_or(id, String::as_str)),
+        };
+        let after_silence = add_timestamps && start - prev_end >= BLOCK_GAP_SEC;
+        match blocks.last_mut() {
+            Some((speaker, _, texts)) if *speaker == name && !after_silence => texts.push(text),
+            _ => blocks.push((name, start, vec![text])),
         }
-        block_texts.push(seg.text.as_str());
-        prev_end = seg.end;
+        prev_end = end;
     }
-    if !block_texts.is_empty() {
-        blocks.push((block_start, block_texts));
-    }
-
     blocks
         .into_iter()
-        .map(|(ts, texts)| format!("[{}]\n{}", format_hms(ts), texts.join(" ")))
+        .map(|(speaker, start, texts)| {
+            let text = texts.join(" ");
+            match (add_timestamps, speaker) {
+                (false, None) => text,
+                (false, Some(name)) => format!("[{name}]\n{text}"),
+                (true, None) => format!("[{}]\n{text}", format_hms(start)),
+                (true, Some(name)) => format!("[{}] [{name}]\n{text}", format_hms(start)),
+            }
+        })
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+/// Join raw segments into the plain transcript.
+pub fn build_plain_transcript(segments: &[Segment], add_timestamps: bool) -> String {
+    let lines = segments
+        .iter()
+        .map(|s| ("", s.text.as_str(), s.start, s.end));
+    build(lines, Style::Plain, add_timestamps)
 }
 
 /// Join diarized segments into a speaker-labelled transcript.
@@ -64,61 +74,10 @@ pub fn build_diarized_transcript(
     speaker_map: &HashMap<String, String>,
     add_timestamps: bool,
 ) -> String {
-    if assigned.is_empty() {
-        return String::new();
-    }
-    let label = |raw: &str| {
-        speaker_map
-            .get(raw)
-            .cloned()
-            .unwrap_or_else(|| raw.to_owned())
-    };
-    let mut parts: Vec<String> = Vec::new();
-
-    if !add_timestamps {
-        let mut block_label = label(&assigned[0].speaker);
-        let mut block_texts: Vec<&str> = vec![&assigned[0].text];
-        for seg in &assigned[1..] {
-            let next = label(&seg.speaker);
-            if next == block_label {
-                block_texts.push(&seg.text);
-            } else {
-                parts.push(format!("[{block_label}]\n{}", block_texts.join(" ")));
-                block_label = next;
-                block_texts = vec![&seg.text];
-            }
-        }
-        parts.push(format!("[{block_label}]\n{}", block_texts.join(" ")));
-    } else {
-        let mut block_label = label(&assigned[0].speaker);
-        let mut block_start = assigned[0].start;
-        let mut block_texts: Vec<&str> = vec![&assigned[0].text];
-        let mut prev_end = assigned[0].end;
-        for seg in &assigned[1..] {
-            let next = label(&seg.speaker);
-            let new_block = next != block_label || (seg.start - prev_end) >= BLOCK_GAP_SEC;
-            if new_block {
-                parts.push(format!(
-                    "[{}] [{block_label}]\n{}",
-                    format_hms(block_start),
-                    block_texts.join(" ")
-                ));
-                block_label = next;
-                block_start = seg.start;
-                block_texts = vec![&seg.text];
-            } else {
-                block_texts.push(&seg.text);
-            }
-            prev_end = seg.end;
-        }
-        parts.push(format!(
-            "[{}] [{block_label}]\n{}",
-            format_hms(block_start),
-            block_texts.join(" ")
-        ));
-    }
-
-    parts.join("\n\n")
+    let lines = assigned
+        .iter()
+        .map(|s| (s.speaker.as_str(), s.text.as_str(), s.start, s.end));
+    build(lines, Style::Speakers(speaker_map), add_timestamps)
 }
 
 /// Assign each transcript segment to the speaker whose turn overlaps it most.
@@ -127,17 +86,15 @@ pub fn assign_speakers(segments: &[Segment], turns: &[Turn]) -> Vec<AssignedSegm
     segments
         .iter()
         .map(|seg| {
-            let mut best_speaker = "SPEAKER_00".to_string();
-            let mut best_overlap = 0.0_f64;
+            let mut best = ("SPEAKER_00", 0.0_f64);
             for turn in turns {
                 let overlap = seg.end.min(turn.end) - seg.start.max(turn.start);
-                if overlap > best_overlap {
-                    best_overlap = overlap;
-                    best_speaker = turn.speaker.clone();
+                if overlap > best.1 {
+                    best = (turn.speaker.as_str(), overlap);
                 }
             }
             AssignedSegment {
-                speaker: best_speaker,
+                speaker: best.0.to_owned(),
                 text: seg.text.clone(),
                 start: seg.start,
                 end: seg.end,
@@ -166,41 +123,32 @@ pub fn speech_seconds(segments: &[Segment]) -> f64 {
 /// file, flush it to disk, then rename, so a full disk cannot destroy an older
 /// good transcript at the same path.
 pub fn write_transcript(output_path: &Path, text: &str) -> Result<()> {
-    let mut payload = String::with_capacity(text.len() + 1);
-    payload.push_str(text);
-    payload.push('\n');
-    let result = (|| -> std::io::Result<()> {
+    let write = || -> std::io::Result<()> {
         if let Some(parent) = output_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        let extension = output_path.extension().and_then(|e| e.to_str());
         let tmp = output_path.with_extension(format!(
             "{}.tmp-{}",
-            output_path
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("txt"),
+            extension.unwrap_or("txt"),
             std::process::id()
         ));
         let mut file = std::fs::File::create(&tmp)?;
-        file.write_all(payload.as_bytes())?;
+        file.write_all(format!("{text}\n").as_bytes())?;
         file.sync_all()?;
         drop(file);
         let _ = std::fs::remove_file(output_path);
-        std::fs::rename(&tmp, output_path)?;
-        Ok(())
-    })();
-    result.map_err(|e| {
-        if e.kind() == std::io::ErrorKind::PermissionDenied {
-            Error::WriteTranscript(format!(
-                "Cannot write to output file.\nThe file may be open in another program: {}\n\n{e}",
-                output_path.display()
-            ))
+        std::fs::rename(&tmp, output_path)
+    };
+    write().map_err(|e| {
+        let path = output_path.display();
+        Error::WriteTranscript(if e.kind() == std::io::ErrorKind::PermissionDenied {
+            format!(
+                "Cannot write to output file.\nThe file may be open in another program: {path}\n\n{e}"
+            )
         } else {
-            Error::WriteTranscript(format!(
-                "Failed to write transcript: {}\n\n{e}",
-                output_path.display()
-            ))
-        }
+            format!("Failed to write transcript: {path}\n\n{e}")
+        })
     })
 }
 
@@ -213,22 +161,17 @@ pub fn extract_speaker_clip(
     out_path: &Path,
     max_duration: f64,
 ) -> bool {
-    let best = turns
+    let longest = turns
         .iter()
         .filter(|t| t.speaker == speaker)
-        .map(|t| (t.start, t.end))
-        .max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)));
-    let Some((best_start, best_end)) = best else {
+        .max_by(|a, b| (a.end - a.start).total_cmp(&(b.end - b.start)));
+    let Some(turn) = longest else {
         return false;
     };
-    let clip_end = best_end.min(best_start + max_duration);
-    match write_wav_slice(audio_path, best_start, clip_end, out_path) {
-        Ok(()) => true,
-        Err(e) => {
-            log::warn!("Could not extract speaker clip for {speaker}: {e}");
-            false
-        }
-    }
+    let clip_end = turn.end.min(turn.start + max_duration);
+    write_wav_slice(audio_path, turn.start, clip_end, out_path)
+        .inspect_err(|e| log::warn!("Could not extract speaker clip for {speaker}: {e}"))
+        .is_ok()
 }
 
 /// Copy a time range of an existing WAV verbatim (keeping channels, width and
@@ -247,22 +190,24 @@ fn write_wav_slice(input: &Path, start: f64, end: f64, output: &Path) -> Result<
 
     match spec.sample_format {
         hound::SampleFormat::Int if spec.bits_per_sample <= 16 => {
-            for sample in reader.samples::<i16>().skip(offset).take(count) {
-                writer.write_sample(sample?)?;
-            }
+            copy_samples::<i16>(&mut reader, &mut writer, offset, count)
         }
-        hound::SampleFormat::Int => {
-            for sample in reader.samples::<i32>().skip(offset).take(count) {
-                writer.write_sample(sample?)?;
-            }
-        }
-        hound::SampleFormat::Float => {
-            for sample in reader.samples::<f32>().skip(offset).take(count) {
-                writer.write_sample(sample?)?;
-            }
-        }
-    }
+        hound::SampleFormat::Int => copy_samples::<i32>(&mut reader, &mut writer, offset, count),
+        hound::SampleFormat::Float => copy_samples::<f32>(&mut reader, &mut writer, offset, count),
+    }?;
     writer.finalize()?;
+    Ok(())
+}
+
+fn copy_samples<S: hound::Sample>(
+    reader: &mut hound::WavReader<impl std::io::Read>,
+    writer: &mut hound::WavWriter<impl Write + std::io::Seek>,
+    offset: usize,
+    count: usize,
+) -> hound::Result<()> {
+    for sample in reader.samples::<S>().skip(offset).take(count) {
+        writer.write_sample(sample?)?;
+    }
     Ok(())
 }
 
