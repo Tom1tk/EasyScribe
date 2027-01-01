@@ -4,10 +4,12 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::mpsc::Receiver;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use easyscribe_core::live::{self, LiveEvent};
-use easyscribe_core::mic::MicRecorder;
+use easyscribe_core::mic::{AudioQueue, MicRecorder};
 use easyscribe_core::{
     CancelToken, Error, Paths, PauseToken, Reporter, Segment, ffmpeg, outputs, transcriber,
 };
@@ -223,92 +225,147 @@ pub fn spawn_recording(paths: Paths, request: RecordRequest, stop: CancelToken, 
                 error: format!("Could not start recording: {error}"),
             })
         },
-        move || Event::RecordDone(record(&paths, &request, &stop, &reports)),
+        move || {
+            let end = record(&paths, &request, &stop, &reports);
+            Event::RecordDone(end.unwrap_or_else(|error| RecordEnd::Failed { error }))
+        },
     );
 }
 
+/// Record until `stop`, then save. An `Err` says why there is no recording.
 fn record(
     paths: &Paths,
     request: &RecordRequest,
     stop: &CancelToken,
     outbox: &Outbox,
-) -> RecordEnd {
-    let reporter: Arc<dyn Reporter> = Arc::new(outbox.clone());
-    let mut recorder = MicRecorder::new();
-    let live_mode = request.mode == RecordMode::Live;
-    let mut live_models = None;
-    if live_mode {
-        reporter.status(easyscribe_core::Status::LoadingModel);
-        match live::load_models(paths) {
-            Ok(models) => live_models = Some(models),
-            Err(error) => {
-                return RecordEnd::Failed {
-                    error: format!(
-                        "A program file is missing or damaged. Please download EasyScribe again.\n{error}"
-                    ),
-                };
-            }
+) -> Result<RecordEnd, String> {
+    let models = match request.mode {
+        RecordMode::Live => {
+            outbox.status(easyscribe_core::Status::LoadingModel);
+            Some(live::load_models(paths).map_err(|error| {
+                format!(
+                    "A program file is missing or damaged. Please download EasyScribe again.\n{error}"
+                )
+            })?)
         }
-    }
+        RecordMode::Best => None,
+    };
 
     // Stop pressed while "Getting ready": do not open the microphone
     // for a session that is already cancelled, and do not turn that
     // into a "recording was not saved" error.
     if stop.is_cancelled() {
-        return RecordEnd::Cancelled;
+        return Ok(RecordEnd::Cancelled);
     }
 
-    if let Err(error) = recorder.start(
-        request.mic.as_deref(),
-        &paths.recordings_work_dir,
-        live_mode,
-        request.pause.clone(),
-    ) {
-        return RecordEnd::Failed {
-            error: format!(
+    let mut recorder = open_microphone(paths, request, outbox)?;
+    // From here to `save_recording` nothing may return early: the audio is not saved yet.
+    let mut live = models
+        .zip(recorder.vad_queue())
+        .and_then(|(models, queue)| {
+            let (sender, events) = std::sync::mpsc::channel();
+            let cancel = CancelToken::new();
+            match live::start(models, queue.clone(), cancel.clone(), sender) {
+                Ok(thread) => {
+                    outbox.log("[Record] Listening. Select Stop recording when done");
+                    Some(LiveWords {
+                        thread,
+                        cancel,
+                        events,
+                        queue,
+                        lines: Vec::new(),
+                    })
+                }
+                Err(error) => {
+                    outbox.log(&format!("[Error] Live transcription failed: {error}"));
+                    None
+                }
+            }
+        });
+    listen(&recorder, live.as_mut(), stop, outbox);
+    if request.mode == RecordMode::Live {
+        outbox.status(easyscribe_core::Status::Finishing);
+    }
+    let lines = live.map(|live| live.finish(outbox)).unwrap_or_default();
+    save_recording(&mut recorder, request, &lines, outbox)
+}
+
+fn open_microphone(
+    paths: &Paths,
+    request: &RecordRequest,
+    outbox: &Outbox,
+) -> Result<MicRecorder, String> {
+    let live = request.mode == RecordMode::Live;
+    let mut recorder = MicRecorder::new();
+    recorder
+        .start(
+            request.mic.as_deref(),
+            &paths.recordings_work_dir,
+            live,
+            request.pause.clone(),
+        )
+        .map_err(|error| {
+            format!(
                 "Could not record: {error}\nCheck that a microphone is connected, and that {}.",
                 MIC_PERMISSION
-            ),
-        };
-    }
+            )
+        })?;
     outbox.send(Event::RecordStarted);
-    reporter.status(easyscribe_core::Status::Recording);
-    reporter.log(if live_mode {
+    outbox.status(easyscribe_core::Status::Recording);
+    outbox.log(if live {
         "[Record] Starting live recording…"
     } else {
         "[Record] Starting recording (best quality transcript after the stop)…"
     });
+    Ok(recorder)
+}
 
-    let mut live = None;
-    let live_cancel = CancelToken::new();
-    let mut lines: Vec<String> = Vec::new();
-    if let (Some(models), Some(queue)) = (live_models, recorder.vad_queue()) {
-        let (live_tx, rx) = std::sync::mpsc::channel();
-        match live::start(models, queue.clone(), live_cancel.clone(), live_tx) {
-            Ok(thread) => {
-                live = Some((thread, rx, queue));
-                reporter.log("[Record] Listening. Select Stop recording when done");
+/// The live transcript of a recording in progress.
+struct LiveWords {
+    thread: JoinHandle<()>,
+    cancel: CancelToken,
+    events: Receiver<LiveEvent>,
+    queue: Arc<AudioQueue>,
+    /// The finished sentences, which are saved after the stop.
+    lines: Vec<String>,
+}
+
+impl LiveWords {
+    /// Pass on what the live thread has sent.
+    fn forward(events: &Receiver<LiveEvent>, lines: &mut Vec<String>, outbox: &Outbox) {
+        for event in events.try_iter() {
+            if let LiveEvent::Text(text) = &event {
+                lines.push(text.clone());
             }
-            Err(error) => {
-                reporter.log(&format!("[Error] Live transcription failed: {error}"));
-            }
+            outbox.send(Event::Live(event));
         }
     }
-    let show = |event: LiveEvent, lines: &mut Vec<String>| {
-        if let LiveEvent::Text(text) = &event {
-            lines.push(text.clone());
-        }
-        outbox.send(Event::Live(event));
-    };
-    let mut overflowed = false;
 
+    /// Let the thread work through the queued audio and return all the sentences.
+    /// Those already received are kept even when the thread died.
+    fn finish(mut self, outbox: &Outbox) -> Vec<String> {
+        self.cancel.cancel();
+        if self.thread.join().is_err() {
+            outbox.log("[Error] The live transcript stopped early. The full recording is saved");
+        }
+        Self::forward(&self.events, &mut self.lines, outbox);
+        self.lines
+    }
+}
+
+/// Keep the window up to date until `stop`.
+fn listen(
+    recorder: &MicRecorder,
+    mut live: Option<&mut LiveWords>,
+    stop: &CancelToken,
+    outbox: &Outbox,
+) {
+    let mut overflowed = false;
     let mut last_level = Instant::now();
     while !stop.is_cancelled() {
-        if let Some((_, rx, queue)) = &live {
-            for event in rx.try_iter() {
-                show(event, &mut lines);
-            }
-            if queue.dropped() && !overflowed {
+        if let Some(live) = &mut live {
+            LiveWords::forward(&live.events, &mut live.lines, outbox);
+            if live.queue.dropped() && !overflowed {
                 overflowed = true;
                 outbox.send(Event::LiveOverflow);
             }
@@ -324,35 +381,27 @@ fn record(
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+}
 
-    if live_mode {
-        reporter.status(easyscribe_core::Status::Finishing);
-        live_cancel.cancel();
-        if let Some((thread, rx, _)) = live {
-            if thread.join().is_err() {
-                reporter
-                    .log("[Error] The live transcript stopped early. The full recording is saved");
-            }
-            for event in rx.try_iter() {
-                show(event, &mut lines);
-            }
-        }
-    }
-    reporter.status(easyscribe_core::Status::SavingRecording);
-    let wav = match recorder.stop(true, Some(&request.dest_dir)) {
-        Ok(Some(wav)) => wav,
-        // Stopped before any samples were kept (for example paused at
-        // 00:00). `stop` removed the empty pair; this is a cancel, not
-        // a save failure.
-        Ok(None) => return RecordEnd::Cancelled,
-        Err(error) => {
-            return RecordEnd::Failed {
-                error: format!("Could not save the recording: {error}"),
-            };
-        }
+/// Save the audio, and beside it the live sentences when there are any.
+fn save_recording(
+    recorder: &mut MicRecorder,
+    request: &RecordRequest,
+    lines: &[String],
+    outbox: &Outbox,
+) -> Result<RecordEnd, String> {
+    outbox.status(easyscribe_core::Status::SavingRecording);
+    let saved = recorder
+        .stop(true, Some(&request.dest_dir))
+        .map_err(|error| format!("Could not save the recording: {error}"))?;
+    // Stopped before any samples were kept (for example paused at
+    // 00:00). `stop` removed the empty pair; this is a cancel, not
+    // a save failure.
+    let Some(wav) = saved else {
+        return Ok(RecordEnd::Cancelled);
     };
     if wav.parent() != Some(request.dest_dir.as_path()) {
-        reporter.log(&format!(
+        outbox.log(&format!(
             "[Warning] Could not save to {}. The recording is in {}",
             request.dest_dir.display(),
             wav.parent()
@@ -360,30 +409,29 @@ fn record(
                 .unwrap_or_default()
         ));
     }
-    reporter.log(&format!("[Done] Audio saved: {}", wav.display()));
+    outbox.log(&format!("[Done] Audio saved: {}", wav.display()));
     let mut transcript = None;
     let mut transcript_error = None;
-    if live_mode && !lines.is_empty() {
+    if !lines.is_empty() {
         let target = outputs::transcript_output(&wav, None);
-        let text = format!("{}\n", lines.join("\n"));
-        match std::fs::write(&target, text) {
+        match std::fs::write(&target, format!("{}\n", lines.join("\n"))) {
             Ok(()) => {
-                reporter.log(&format!("[Done] Transcript saved: {}", target.display()));
+                outbox.log(&format!("[Done] Transcript saved: {}", target.display()));
                 transcript = Some(target);
             }
             Err(write_error) => {
                 transcript_error = Some(format!("Could not save the transcript: {write_error}"));
-                reporter.log(&format!(
+                outbox.log(&format!(
                     "[Error] Could not write transcript: {write_error}"
                 ));
             }
         }
     }
-    RecordEnd::Saved {
+    Ok(RecordEnd::Saved {
         audio: wav,
         transcript,
         transcript_error,
-    }
+    })
 }
 
 pub fn spawn_find_speakers(
