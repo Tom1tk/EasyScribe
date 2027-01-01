@@ -532,8 +532,16 @@ fn run(
     let mut done = 0;
     let mut moved = Instant::now();
     let mut lines = Vec::new();
+    let mut skipped_card = false;
     let status = child::wait(child, cancel, |line| {
         if let Some(Line::Err(line)) = line {
+            // "auto" falls back without an error; every piece reports its device.
+            if *device != Device::Processor && !skipped_card && line.contains(" backend=cpu ") {
+                skipped_card = true;
+                reporter.log(
+                    "[Transcribe] The graphics card could not be used. Running on the processor",
+                );
+            }
             lines.push(line);
         }
         // Pieces are decoded in order, one text file each.
