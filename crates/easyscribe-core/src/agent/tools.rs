@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::{Map, Value, json};
 
 use super::jobs::{JobSpec, free_output_path};
-use super::{Context, Runtime};
+use super::{Context, Runtime, add};
 use crate::outputs;
 
 pub(crate) const STILL_PREPARING: &str = "EasyScribe is still getting ready (a first start unpacks its program files, which can take a minute). Try again shortly.";
@@ -25,199 +25,218 @@ const DEFAULT_TAIL_LINES: usize = 200;
 const MAX_TAIL_LINES: usize = 2000;
 const LOG_PREFIX: &str = "EasyScribe_";
 
-/// Why a tool call did not return a result.
-#[derive(Debug)]
-pub(crate) enum ToolError {
-    /// No tool has this name: a protocol error (-32602).
-    Unknown(String),
-    /// The tool ran and failed, or its input was wrong: reported to the agent
-    /// as a result with `isError`, so it can correct itself.
-    Failed(String),
+type Args = Map<String, Value>;
+/// A tool's answer, or what went wrong, told to the agent so it can correct
+/// itself.
+type ToolResult = Result<Value, String>;
+
+/// One tool: its `tools/list` entry and what runs when it is called.
+struct Tool {
+    name: &'static str,
+    title: &'static str,
+    description: &'static str,
+    properties: fn() -> Value,
+    required: &'static [&'static str],
+    read_only: bool,
+    run: Run,
 }
 
-type ToolResult = Result<Value, ToolError>;
+/// The last argument takes the job's progress while `get_job` waits.
+type ReadyTool = fn(&Runtime, &Args, &mut dyn FnMut(f64, &str)) -> ToolResult;
 
-fn fail<T>(message: impl Into<String>) -> Result<T, ToolError> {
-    Err(ToolError::Failed(message.into()))
+enum Run {
+    /// Answers while EasyScribe is getting ready, and with access off.
+    Always(fn(&Context) -> Value),
+    /// Waits for EasyScribe to be ready, then needs agent access on.
+    WhenReady(ReadyTool),
 }
 
-/// The `tools/list` entries.
-pub(crate) fn definitions() -> Value {
-    let job_id = json!({"type": "string", "description": "The job_id that transcribe_file returned, for example \"job-1\"."});
-    json!([
-        tool(
-            "get_status",
-            "Get status",
-            "Check whether EasyScribe is ready and agent access is on, which engine it uses, whether it can find speakers, the supported file types, and how many jobs are running or waiting. Call this first.",
-            json!({}),
-            &[],
-            true,
-        ),
-        tool(
-            "transcribe_file",
-            "Transcribe a file",
-            "Queue an audio or video file on this computer for transcription, with the same options as EasyScribe's Transcribe files card. Jobs run one at a time. Returns a job_id; follow it with get_job. The transcript is saved as a .txt file next to the source (or in output_folder) and never overwrites an existing file.",
+static TOOLS: [Tool; 9] = [
+    Tool {
+        name: "get_status",
+        title: "Get status",
+        description: "Check whether EasyScribe is ready and agent access is on, which engine it uses, whether it can find speakers, the supported file types, and how many jobs are running or waiting. Call this first.",
+        properties: || json!({}),
+        required: &[],
+        read_only: true,
+        run: Run::Always(get_status),
+    },
+    Tool {
+        name: "transcribe_file",
+        title: "Transcribe a file",
+        description: "Queue an audio or video file on this computer for transcription, with the same options as EasyScribe's Transcribe files card. Jobs run one at a time. Returns a job_id; follow it with get_job. The transcript is saved as a .txt file next to the source (or in output_folder) and never overwrites an existing file.",
+        properties: || {
             json!({
                 "path": {"type": "string", "description": "Absolute path of the audio or video file."},
                 "timestamps": {"type": "boolean", "default": false, "description": "Add timestamps to each line (the 'Add timestamps' option)."},
                 "find_speakers": {"type": "boolean", "default": false, "description": "Label who is speaking (the 'Find speakers' option). Slower."},
                 "output_folder": {"type": "string", "description": "Absolute path of an existing folder for the transcript (the 'Save transcripts to' option). Default: next to the source file."}
-            }),
-            &["path"],
-            false,
-        ),
-        tool(
-            "get_job",
-            "Get a job",
-            "Get a job's state, progress, activity lines and, once it is done, the transcript text. Set wait_seconds to wait for it to finish; the call returns as soon as it does.",
+            })
+        },
+        required: &["path"],
+        read_only: false,
+        run: Run::WhenReady(|runtime, args, _| transcribe_file(runtime, args)),
+    },
+    Tool {
+        name: "get_job",
+        title: "Get a job",
+        description: "Get a job's state, progress, activity lines and, once it is done, the transcript text. Set wait_seconds to wait for it to finish; the call returns as soon as it does.",
+        properties: || {
             json!({
-                "job_id": job_id,
+                "job_id": job_id(),
                 "wait_seconds": {"type": "integer", "minimum": 0, "maximum": MAX_WAIT_SECONDS, "default": 0, "description": "Wait up to this many seconds for the job to finish."},
                 "log_from": {"type": "integer", "minimum": 0, "default": 0, "description": "Return activity lines from this index; pass the previous next_log_from to get only new lines."}
-            }),
-            &["job_id"],
-            true,
-        ),
-        tool(
-            "cancel_job",
-            "Cancel a job",
-            "Stop a running job or remove a waiting one. A stopped job saves no transcript.",
-            json!({"job_id": job_id}),
-            &["job_id"],
-            false,
-        ),
-        tool(
-            "list_jobs",
-            "List jobs",
-            "List every job started in this session, without activity lines or transcript text.",
-            json!({}),
-            &[],
-            true,
-        ),
-        tool(
-            "get_settings",
-            "Get settings",
-            "Get EasyScribe's settings that agents can see: agent access, the recordings folder, and the default transcription options.",
-            json!({}),
-            &[],
-            true,
-        ),
-        tool(
-            "update_settings",
-            "Update settings",
-            "Change the folder EasyScribe saves recordings to. Agent access can only be changed by the user.",
+            })
+        },
+        required: &["job_id"],
+        read_only: true,
+        run: Run::WhenReady(get_job),
+    },
+    Tool {
+        name: "cancel_job",
+        title: "Cancel a job",
+        description: "Stop a running job or remove a waiting one. A stopped job saves no transcript.",
+        properties: || json!({"job_id": job_id()}),
+        required: &["job_id"],
+        read_only: false,
+        run: Run::WhenReady(|runtime, args, _| cancel_job(runtime, args)),
+    },
+    Tool {
+        name: "list_jobs",
+        title: "List jobs",
+        description: "List every job started in this session, without activity lines or transcript text.",
+        properties: || json!({}),
+        required: &[],
+        read_only: true,
+        run: Run::WhenReady(|runtime, _, _| Ok(json!({"jobs": runtime.queue.list()}))),
+    },
+    Tool {
+        name: "get_settings",
+        title: "Get settings",
+        description: "Get EasyScribe's settings that agents can see: agent access, the recordings folder, and the default transcription options.",
+        properties: || json!({}),
+        required: &[],
+        read_only: true,
+        run: Run::WhenReady(|runtime, _, _| Ok(settings_view(runtime))),
+    },
+    Tool {
+        name: "update_settings",
+        title: "Update settings",
+        description: "Change the folder EasyScribe saves recordings to. Agent access can only be changed by the user.",
+        properties: || {
             json!({
                 "recordings_folder": {"type": ["string", "null"], "description": "Absolute path of an existing folder, or null for the default folder."}
-            }),
-            &["recordings_folder"],
-            false,
-        ),
-        tool(
-            "list_recordings",
-            "List recordings",
-            "List the files in EasyScribe's recordings folder, newest first, with the transcripts made from each.",
+            })
+        },
+        required: &["recordings_folder"],
+        read_only: false,
+        run: Run::WhenReady(|runtime, args, _| update_settings(runtime, args)),
+    },
+    Tool {
+        name: "list_recordings",
+        title: "List recordings",
+        description: "List the files in EasyScribe's recordings folder, newest first, with the transcripts made from each.",
+        properties: || {
             json!({
                 "limit": {"type": "integer", "minimum": 1, "maximum": MAX_RECORDINGS, "default": DEFAULT_RECORDINGS}
-            }),
-            &[],
-            true,
-        ),
-        tool(
-            "read_log",
-            "Read a log",
-            "Read the end of one of EasyScribe's technical log files (the same logs a person can open from the Privacy tab). Logs hold file names and progress, never transcript text.",
+            })
+        },
+        required: &[],
+        read_only: true,
+        run: Run::WhenReady(|runtime, args, _| list_recordings(runtime, args)),
+    },
+    Tool {
+        name: "read_log",
+        title: "Read a log",
+        description: "Read the end of one of EasyScribe's technical log files (the same logs a person can open from the Privacy tab). Logs hold file names and progress, never transcript text.",
+        properties: || {
             json!({
                 "file": {"type": "string", "description": "A log file name from 'files'. Default: the newest."},
                 "tail_lines": {"type": "integer", "minimum": 1, "maximum": MAX_TAIL_LINES, "default": DEFAULT_TAIL_LINES}
-            }),
-            &[],
-            true,
-        ),
-    ])
+            })
+        },
+        required: &[],
+        read_only: true,
+        run: Run::WhenReady(|runtime, args, _| read_log(runtime, args)),
+    },
+];
+
+fn job_id() -> Value {
+    json!({"type": "string", "description": "The job_id that transcribe_file returned, for example \"job-1\"."})
 }
 
-fn tool(
-    name: &str,
-    title: &str,
-    description: &str,
-    properties: Value,
-    required: &[&str],
-    read_only: bool,
-) -> Value {
-    json!({
-        "name": name,
-        "title": title,
-        "description": description,
-        "inputSchema": {
-            "type": "object",
-            "properties": properties,
-            "required": required,
-            "additionalProperties": false,
-        },
-        "annotations": {
-            "title": title,
-            "readOnlyHint": read_only,
-            "destructiveHint": false,
-            "idempotentHint": read_only,
-            "openWorldHint": false,
-        },
-    })
+/// The `tools/list` entries.
+pub(crate) fn definitions() -> Value {
+    TOOLS
+        .iter()
+        .map(|tool| {
+            json!({
+                "name": tool.name,
+                "title": tool.title,
+                "description": tool.description,
+                "inputSchema": {
+                    "type": "object",
+                    "properties": (tool.properties)(),
+                    "required": tool.required,
+                    "additionalProperties": false,
+                },
+                "annotations": {
+                    "title": tool.title,
+                    "readOnlyHint": tool.read_only,
+                    "destructiveHint": false,
+                    "idempotentHint": tool.read_only,
+                    "openWorldHint": false,
+                },
+            })
+        })
+        .collect()
 }
 
-/// A tool body: the runtime, its arguments, and a progress callback.
-type Handler = fn(&Runtime, &Map<String, Value>, &mut dyn FnMut(f64, &str)) -> ToolResult;
-
-/// Run one tool. `on_progress` gets the job's progress while `get_job` waits.
+/// Run one tool; `None` if there is no tool called `name`.
 pub(crate) fn call(
     context: &Context,
     name: &str,
-    args: &Map<String, Value>,
+    args: &Args,
     on_progress: &mut dyn FnMut(f64, &str),
-) -> ToolResult {
-    if name == "get_status" {
-        return get_status(context);
-    }
-    let handler: Handler = match name {
-        "transcribe_file" => |rt, args, _| transcribe_file(rt, args),
-        "get_job" => get_job,
-        "cancel_job" => |rt, args, _| cancel_job(rt, args),
-        "list_jobs" => |rt, _, _| Ok(json!({"jobs": rt.queue.list()})),
-        "get_settings" => |rt, _, _| Ok(settings_view(rt)),
-        "update_settings" => |rt, args, _| update_settings(rt, args),
-        "list_recordings" => |rt, args, _| list_recordings(rt, args),
-        "read_log" => |rt, args, _| read_log(rt, args),
-        _ => return Err(ToolError::Unknown(name.to_string())),
-    };
-    let runtime = context.runtime(READY_WAIT).map_err(ToolError::Failed)?;
-    if !runtime.access_enabled() {
-        return fail(ACCESS_OFF);
-    }
-    handler(&runtime, args, on_progress)
+) -> Option<ToolResult> {
+    let tool = TOOLS.iter().find(|tool| tool.name == name)?;
+    Some(match tool.run {
+        Run::Always(run) => Ok(run(context)),
+        Run::WhenReady(run) => context
+            .runtime(READY_WAIT)
+            .unwrap_or_else(|| Err(STILL_PREPARING.into()))
+            .and_then(|runtime| {
+                if !(runtime.access)() {
+                    return Err(ACCESS_OFF.into());
+                }
+                run(&runtime, args, on_progress)
+            }),
+    })
 }
 
-fn get_status(context: &Context) -> ToolResult {
+fn get_status(context: &Context) -> Value {
     let version = env!("CARGO_PKG_VERSION");
     let runtime = match context.runtime(STATUS_READY_WAIT) {
-        Ok(runtime) => runtime,
-        Err(problem) => {
-            let ready = problem == STILL_PREPARING;
-            return Ok(json!({
+        Some(Ok(runtime)) => runtime,
+        preparing_or_failed => {
+            let problem = preparing_or_failed.and_then(Result::err);
+            return json!({
                 "version": version,
                 "ready": false,
                 "agent_access": Value::Null,
-                "problem": if ready { Value::Null } else { json!(problem) },
-                "message": if ready { STILL_PREPARING } else { "" },
-            }));
+                "message": if problem.is_some() { "" } else { STILL_PREPARING },
+                "problem": problem,
+            });
         }
     };
-    let access = runtime.access_enabled();
+    let access = (runtime.access)();
     let (running, queued) = runtime.queue.counts();
     let mut status = json!({
         "version": version,
         "ready": runtime.problem.is_none(),
         "agent_access": access,
         "problem": runtime.problem,
-        "engine": runtime.engine,
+        "engine": crate::openasr::ENGINE_LABEL,
         "speakers_available": runtime.speakers_available,
         "supported_extensions": outputs::supported_extensions_display(),
         "recordings_folder": recordings_folder(&runtime).display().to_string(),
@@ -225,14 +244,14 @@ fn get_status(context: &Context) -> ToolResult {
         "jobs": {"running": running, "queued": queued},
     });
     if !access {
-        status["message"] = json!(ACCESS_OFF);
+        add(&mut status, "message", json!(ACCESS_OFF));
     }
-    Ok(status)
+    status
 }
 
-fn transcribe_file(runtime: &Runtime, args: &Map<String, Value>) -> ToolResult {
+fn transcribe_file(runtime: &Runtime, args: &Args) -> ToolResult {
     if let Some(problem) = &runtime.problem {
-        return fail(format!(
+        return Err(format!(
             "EasyScribe cannot transcribe on this computer: {problem}"
         ));
     }
@@ -241,10 +260,10 @@ fn transcribe_file(runtime: &Runtime, args: &Map<String, Value>) -> ToolResult {
     let find_speakers = flag(args, "find_speakers")?;
     let folder = absolute_path(args, "output_folder")?;
     if !input.is_file() {
-        return fail(format!("No file was found at {}.", input.display()));
+        return Err(format!("No file was found at {}.", input.display()));
     }
     if !outputs::is_supported_media(&input) {
-        return fail(format!(
+        return Err(format!(
             "EasyScribe cannot read this type of file. Supported types: {}.",
             outputs::supported_extensions_display()
         ));
@@ -252,14 +271,15 @@ fn transcribe_file(runtime: &Runtime, args: &Map<String, Value>) -> ToolResult {
     if let Some(folder) = &folder
         && !folder.is_dir()
     {
-        return fail(format!(
+        return Err(format!(
             "The output folder {} does not exist.",
             folder.display()
         ));
     }
     if find_speakers && !runtime.speakers_available {
-        return fail(
-            "Finding speakers is not available: the speaker models are missing from this install.",
+        return Err(
+            "Finding speakers is not available: the speaker models are missing from this install."
+                .into(),
         );
     }
     let planned = outputs::transcript_output(&input, folder.as_deref());
@@ -270,15 +290,12 @@ fn transcribe_file(runtime: &Runtime, args: &Map<String, Value>) -> ToolResult {
         timestamps,
         find_speakers,
     });
-    job["next_step"] = json!("Call get_job with this job_id and wait_seconds to follow it.");
+    let next_step = "Call get_job with this job_id and wait_seconds to follow it.";
+    add(&mut job, "next_step", json!(next_step));
     Ok(job)
 }
 
-fn get_job(
-    runtime: &Runtime,
-    args: &Map<String, Value>,
-    on_progress: &mut dyn FnMut(f64, &str),
-) -> ToolResult {
+fn get_job(runtime: &Runtime, args: &Args, on_progress: &mut dyn FnMut(f64, &str)) -> ToolResult {
     let id = string(args, "job_id")?.ok_or_else(|| missing("job_id"))?;
     let wait = integer(args, "wait_seconds", 0, MAX_WAIT_SECONDS)?.unwrap_or(0);
     let log_from = integer(args, "log_from", 0, u64::MAX)?.unwrap_or(0);
@@ -289,15 +306,14 @@ fn get_job(
         .ok_or_else(|| unknown_job(&id))
 }
 
-fn cancel_job(runtime: &Runtime, args: &Map<String, Value>) -> ToolResult {
+fn cancel_job(runtime: &Runtime, args: &Args) -> ToolResult {
     let id = string(args, "job_id")?.ok_or_else(|| missing("job_id"))?;
     runtime.queue.cancel(&id).ok_or_else(|| unknown_job(&id))
 }
 
 fn settings_view(runtime: &Runtime) -> Value {
-    let settings = runtime.settings();
     json!({
-        "agent_access": settings.load_agent_access(),
+        "agent_access": (runtime.access)(),
         "recordings_folder": recordings_folder(runtime).display().to_string(),
         "default_recordings_folder": runtime.paths.default_recordings_dir.display().to_string(),
         "defaults": {
@@ -308,32 +324,33 @@ fn settings_view(runtime: &Runtime) -> Value {
     })
 }
 
-fn update_settings(runtime: &Runtime, args: &Map<String, Value>) -> ToolResult {
+fn update_settings(runtime: &Runtime, args: &Args) -> ToolResult {
     if let Some(key) = args.keys().find(|key| *key != "recordings_folder") {
         if key.starts_with("agent_access") {
-            return fail(ACCESS_IS_USERS);
+            return Err(ACCESS_IS_USERS.into());
         }
-        return fail(format!(
+        return Err(format!(
             "'{key}' is not a setting agents can change. Only recordings_folder can be changed."
         ));
     }
-    let folder = match args.get("recordings_folder") {
-        None => return Err(missing("recordings_folder")),
-        Some(Value::Null) => None,
-        Some(_) => absolute_path(args, "recordings_folder")?,
-    };
+    // A null folder means the default one, so leaving it out is not the same.
+    if !args.contains_key("recordings_folder") {
+        return Err(missing("recordings_folder"));
+    }
+    let folder = absolute_path(args, "recordings_folder")?;
     if let Some(folder) = &folder
         && !folder.is_dir()
     {
-        return fail(format!("The folder {} does not exist.", folder.display()));
+        return Err(format!("The folder {} does not exist.", folder.display()));
     }
-    let mut settings = runtime.settings();
-    settings
+    runtime
+        .settings()
         .save_recordings_dir(folder.as_deref())
-        .map_err(|error| ToolError::Failed(format!("Could not save the setting: {error}")))?;
+        .map_err(|error| format!("Could not save the setting: {error}"))?;
     log::info!("Agent changed the recordings folder");
     let mut view = settings_view(runtime);
-    view["note"] = json!("An open EasyScribe window uses the new folder after it is restarted.");
+    let note = "An open EasyScribe window uses the new folder after it is restarted.";
+    add(&mut view, "note", json!(note));
     Ok(view)
 }
 
@@ -344,37 +361,39 @@ fn recordings_folder(runtime: &Runtime) -> PathBuf {
         .unwrap_or_else(|| runtime.paths.default_recordings_dir.clone())
 }
 
-fn list_recordings(runtime: &Runtime, args: &Map<String, Value>) -> ToolResult {
+fn list_recordings(runtime: &Runtime, args: &Args) -> ToolResult {
     let limit = integer(args, "limit", 1, MAX_RECORDINGS as u64)?
         .map_or(DEFAULT_RECORDINGS, |limit| limit as usize);
     let folder = recordings_folder(runtime);
-    let entries: Vec<(PathBuf, std::fs::Metadata)> = match std::fs::read_dir(&folder) {
+    let files: Vec<(String, std::fs::Metadata)> = match std::fs::read_dir(&folder) {
         Ok(entries) => entries
             .flatten()
-            .filter_map(|entry| Some((entry.path(), entry.metadata().ok()?)))
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                Some((name, entry.metadata().ok()?))
+            })
             .filter(|(_, meta)| meta.is_file())
             .collect(),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(error) => return fail(format!("Could not read the recordings folder: {error}")),
+        Err(error) => return Err(format!("Could not read the recordings folder: {error}")),
     };
-    let names: Vec<String> = entries.iter().map(|(path, _)| file_name(path)).collect();
-    let mut media: Vec<&(PathBuf, std::fs::Metadata)> = entries
+    let mut media: Vec<&(String, std::fs::Metadata)> = files
         .iter()
-        .filter(|(path, _)| outputs::is_supported_media(path))
+        .filter(|(name, _)| outputs::is_supported_media(Path::new(name)))
         .collect();
     media.sort_by_key(|(_, meta)| std::cmp::Reverse(meta.modified().ok()));
-    let total = media.len();
+    let path_of = |name: &str| folder.join(name).display().to_string();
     let recordings: Vec<Value> = media
-        .into_iter()
+        .iter()
         .take(limit)
-        .map(|(path, meta)| {
-            let transcripts: Vec<String> = transcripts_of(path, &names)
+        .map(|(name, meta)| {
+            let transcripts: Vec<String> = transcripts_of(name, &files)
                 .into_iter()
-                .map(|name| folder.join(name).display().to_string())
+                .map(path_of)
                 .collect();
             json!({
-                "name": file_name(path),
-                "path": path.display().to_string(),
+                "name": name,
+                "path": path_of(name),
                 "size_bytes": meta.len(),
                 "modified": meta.modified().ok().map(unix_seconds),
                 "transcripts": transcripts,
@@ -383,37 +402,35 @@ fn list_recordings(runtime: &Runtime, args: &Map<String, Value>) -> ToolResult {
         .collect();
     Ok(json!({
         "folder": folder.display().to_string(),
-        "total": total,
+        "total": media.len(),
         "recordings": recordings,
     }))
 }
 
-/// `<stem>.txt` and `<stem> (…).txt` among `names`, sorted.
-fn transcripts_of(media: &Path, names: &[String]) -> Vec<String> {
-    let stem = media
+/// `<stem>.txt` and `<stem> (…).txt` among `files`, sorted.
+fn transcripts_of<'a>(media: &str, files: &'a [(String, std::fs::Metadata)]) -> Vec<&'a str> {
+    let stem = Path::new(media)
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_default();
     let exact = format!("{stem}.txt");
     let prefix = format!("{stem} (");
-    let mut found: Vec<String> = names
+    let mut found: Vec<&str> = files
         .iter()
+        .map(|(name, _)| name.as_str())
         .filter(|name| {
-            **name == exact
+            *name == exact
                 || (name.starts_with(&prefix)
                     && name.len() > prefix.len() + ").txt".len()
                     && name.ends_with(").txt"))
         })
-        .cloned()
         .collect();
-    found.sort();
+    found.sort_unstable();
     found
 }
 
-fn read_log(runtime: &Runtime, args: &Map<String, Value>) -> ToolResult {
-    let tail = integer(args, "tail_lines", 1, MAX_TAIL_LINES as u64)?
-        .map_or(DEFAULT_TAIL_LINES, |lines| lines as usize);
-    let dir = &runtime.paths.logs_dir;
+/// The log files, newest first.
+fn log_files(dir: &Path) -> Vec<String> {
     let mut logs: Vec<(String, Option<SystemTime>)> = std::fs::read_dir(dir)
         .map(|entries| {
             entries
@@ -427,11 +444,18 @@ fn read_log(runtime: &Runtime, args: &Map<String, Value>) -> ToolResult {
         })
         .unwrap_or_default();
     logs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
-    let files: Vec<String> = logs.into_iter().map(|(name, _)| name).collect();
+    logs.into_iter().map(|(name, _)| name).collect()
+}
+
+fn read_log(runtime: &Runtime, args: &Args) -> ToolResult {
+    let tail = integer(args, "tail_lines", 1, MAX_TAIL_LINES as u64)?
+        .map_or(DEFAULT_TAIL_LINES, |lines| lines as usize);
+    let dir = &runtime.paths.logs_dir;
+    let files = log_files(dir);
     let chosen = match string(args, "file")? {
         Some(name) if files.contains(&name) => name,
         Some(name) => {
-            return fail(format!(
+            return Err(format!(
                 "There is no log named '{name}'. Choose one of the names in 'files' from a call without 'file'."
             ));
         }
@@ -441,15 +465,15 @@ fn read_log(runtime: &Runtime, args: &Map<String, Value>) -> ToolResult {
         },
     };
     let bytes = std::fs::read(dir.join(&chosen))
-        .map_err(|error| ToolError::Failed(format!("Could not read {chosen}: {error}")))?;
+        .map_err(|error| format!("Could not read {chosen}: {error}"))?;
     let text = String::from_utf8_lossy(&bytes);
     let all: Vec<&str> = text.lines().collect();
-    let lines = &all[all.len().saturating_sub(tail)..];
+    let first = all.len().saturating_sub(tail);
     Ok(json!({
         "files": files,
         "file": chosen,
         "total_lines": all.len(),
-        "lines": lines,
+        "lines": all.get(first..),
     }))
 }
 
@@ -461,66 +485,62 @@ fn is_log_name(name: &str) -> bool {
         && !name.contains("..")
 }
 
-fn missing(key: &str) -> ToolError {
-    ToolError::Failed(format!("'{key}' is required."))
+fn missing(key: &str) -> String {
+    format!("'{key}' is required.")
 }
 
-fn unknown_job(id: &str) -> ToolError {
-    ToolError::Failed(format!(
+fn unknown_job(id: &str) -> String {
+    format!(
         "There is no job '{id}' in this session. list_jobs shows the jobs; jobs are forgotten when the agent disconnects."
-    ))
+    )
 }
 
-fn string(args: &Map<String, Value>, key: &str) -> Result<Option<String>, ToolError> {
-    match args.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(text)) if !text.trim().is_empty() => Ok(Some(text.clone())),
-        Some(Value::String(_)) => fail(format!("'{key}' must not be empty.")),
-        Some(_) => fail(format!("'{key}' must be a string.")),
+/// The argument called `key`, unless it is left out or null.
+fn given<'a>(args: &'a Args, key: &str) -> Option<&'a Value> {
+    args.get(key).filter(|value| !value.is_null())
+}
+
+fn string(args: &Args, key: &str) -> Result<Option<String>, String> {
+    let Some(value) = given(args, key) else {
+        return Ok(None);
+    };
+    match value.as_str() {
+        Some(text) if !text.trim().is_empty() => Ok(Some(text.into())),
+        Some(_) => Err(format!("'{key}' must not be empty.")),
+        None => Err(format!("'{key}' must be a string.")),
     }
 }
 
-fn absolute_path(args: &Map<String, Value>, key: &str) -> Result<Option<PathBuf>, ToolError> {
+fn absolute_path(args: &Args, key: &str) -> Result<Option<PathBuf>, String> {
     let Some(text) = string(args, key)? else {
         return Ok(None);
     };
     let path = PathBuf::from(text.trim());
     if !path.is_absolute() {
-        return fail(format!("'{key}' must be an absolute path."));
+        return Err(format!("'{key}' must be an absolute path."));
     }
     Ok(Some(path))
 }
 
-fn flag(args: &Map<String, Value>, key: &str) -> Result<bool, ToolError> {
-    match args.get(key) {
-        None | Some(Value::Null) => Ok(false),
-        Some(Value::Bool(value)) => Ok(*value),
-        Some(_) => fail(format!("'{key}' must be true or false.")),
-    }
+fn flag(args: &Args, key: &str) -> Result<bool, String> {
+    given(args, key).map_or(Ok(false), |value| {
+        value
+            .as_bool()
+            .ok_or_else(|| format!("'{key}' must be true or false."))
+    })
 }
 
-fn integer(
-    args: &Map<String, Value>,
-    key: &str,
-    min: u64,
-    max: u64,
-) -> Result<Option<u64>, ToolError> {
-    match args.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(value) => match value.as_u64() {
-            Some(n) if (min..=max).contains(&n) => Ok(Some(n)),
-            _ if max == u64::MAX => fail(format!("'{key}' must be a whole number from {min}.")),
-            _ => fail(format!(
-                "'{key}' must be a whole number from {min} to {max}."
-            )),
-        },
+fn integer(args: &Args, key: &str, min: u64, max: u64) -> Result<Option<u64>, String> {
+    let Some(value) = given(args, key) else {
+        return Ok(None);
+    };
+    match value.as_u64().filter(|n| (min..=max).contains(n)) {
+        Some(n) => Ok(Some(n)),
+        None if max == u64::MAX => Err(format!("'{key}' must be a whole number from {min}.")),
+        None => Err(format!(
+            "'{key}' must be a whole number from {min} to {max}."
+        )),
     }
-}
-
-fn file_name(path: &Path) -> String {
-    path.file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default()
 }
 
 fn unix_seconds(time: SystemTime) -> u64 {

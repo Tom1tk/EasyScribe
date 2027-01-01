@@ -6,9 +6,8 @@
 //! shows a dialog: problems are reported to the agent instead.
 
 use std::io::{BufReader, stdin, stdout};
-use std::sync::Arc;
 
-use easyscribe_core::agent::{self, MediaPipeline, Prepared, Workspace};
+use easyscribe_core::agent::{self, Prepared, Workspace};
 use easyscribe_core::{Paths, logger, payload};
 
 use crate::{app, platform};
@@ -41,7 +40,7 @@ fn prepare() -> Result<Prepared, String> {
     }
     log::info!("Agent server ready");
     Ok(Prepared {
-        pipeline: Arc::new(MediaPipeline::new(paths.clone())),
+        pipeline: agent::media_pipeline(paths.clone()),
         paths,
         problem,
         workspace: Some(workspace),

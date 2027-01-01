@@ -3,30 +3,27 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Writes "hello" to the output after logging a line; waits on `gate`
 /// first when one is given, so tests can hold a job in `running`.
-pub(crate) struct FakePipeline {
-    pub gate: Option<Arc<AtomicBool>>,
-    pub fail: bool,
-}
-
-impl Pipeline for FakePipeline {
-    fn run(&self, spec: &JobSpec, cancel: &CancelToken, reporter: Arc<dyn Reporter>) -> Result<()> {
-        reporter.status(Status::Transcribing);
-        reporter.log("[Transcribe] Starting");
-        reporter.log("hello");
-        if let Some(gate) = &self.gate {
-            while !gate.load(Ordering::SeqCst) {
-                cancel.check()?;
-                std::thread::sleep(Duration::from_millis(5));
+pub(crate) fn fake_pipeline(gate: Option<Arc<AtomicBool>>, fail: bool) -> Pipeline {
+    Arc::new(
+        move |spec: &JobSpec, cancel: &CancelToken, reporter: Arc<dyn Reporter>| {
+            reporter.status(Status::Transcribing);
+            reporter.log("[Transcribe] Starting");
+            reporter.log("hello");
+            if let Some(gate) = &gate {
+                while !gate.load(Ordering::SeqCst) {
+                    cancel.check()?;
+                    std::thread::sleep(Duration::from_millis(5));
+                }
             }
-        }
-        cancel.check()?;
-        if self.fail {
-            return Err(Error::Transcription("broken audio".into()));
-        }
-        reporter.progress(0.5);
-        std::fs::write(&spec.output, "hello")?;
-        Ok(())
-    }
+            cancel.check()?;
+            if fail {
+                return Err(Error::Transcription("broken audio".into()));
+            }
+            reporter.progress(0.5);
+            std::fs::write(&spec.output, "hello")?;
+            Ok(())
+        },
+    )
 }
 
 pub(crate) fn always() -> AccessCheck {
@@ -51,13 +48,7 @@ fn wait_done(queue: &JobQueue, id: &str) -> Value {
 #[test]
 fn runs_a_job_to_done_with_log_and_transcript() {
     let dir = tempfile::tempdir().unwrap();
-    let queue = JobQueue::start(
-        Arc::new(FakePipeline {
-            gate: None,
-            fail: false,
-        }),
-        always(),
-    );
+    let queue = JobQueue::start(fake_pipeline(None, false), always());
     let submitted = queue.submit(spec(dir.path(), "a"));
     assert_eq!(submitted["state"], "queued");
     let id = submitted["job_id"].as_str().unwrap().to_string();
@@ -90,13 +81,7 @@ fn free_output_path_skips_existing_and_planned_files() {
 fn a_job_never_writes_over_a_file_made_while_it_waited() {
     let dir = tempfile::tempdir().unwrap();
     let gate = Arc::new(AtomicBool::new(false));
-    let queue = JobQueue::start(
-        Arc::new(FakePipeline {
-            gate: Some(gate.clone()),
-            fail: false,
-        }),
-        always(),
-    );
+    let queue = JobQueue::start(fake_pipeline(Some(gate.clone()), false), always());
     let first = queue.submit(spec(dir.path(), "a"))["job_id"]
         .as_str()
         .unwrap()
@@ -122,13 +107,7 @@ fn a_job_never_writes_over_a_file_made_while_it_waited() {
 #[test]
 fn a_failed_job_reports_its_error() {
     let dir = tempfile::tempdir().unwrap();
-    let queue = JobQueue::start(
-        Arc::new(FakePipeline {
-            gate: None,
-            fail: true,
-        }),
-        always(),
-    );
+    let queue = JobQueue::start(fake_pipeline(None, true), always());
     let id = queue.submit(spec(dir.path(), "a"))["job_id"]
         .as_str()
         .unwrap()
@@ -143,13 +122,7 @@ fn a_failed_job_reports_its_error() {
 fn jobs_run_in_order_and_queued_ones_can_be_cancelled() {
     let dir = tempfile::tempdir().unwrap();
     let gate = Arc::new(AtomicBool::new(false));
-    let queue = JobQueue::start(
-        Arc::new(FakePipeline {
-            gate: Some(gate.clone()),
-            fail: false,
-        }),
-        always(),
-    );
+    let queue = JobQueue::start(fake_pipeline(Some(gate.clone()), false), always());
     let first = queue.submit(spec(dir.path(), "a"))["job_id"]
         .as_str()
         .unwrap()
@@ -185,13 +158,7 @@ fn jobs_run_in_order_and_queued_ones_can_be_cancelled() {
 fn a_running_job_can_be_cancelled() {
     let dir = tempfile::tempdir().unwrap();
     let gate = Arc::new(AtomicBool::new(false));
-    let queue = JobQueue::start(
-        Arc::new(FakePipeline {
-            gate: Some(gate),
-            fail: false,
-        }),
-        always(),
-    );
+    let queue = JobQueue::start(fake_pipeline(Some(gate), false), always());
     let id = queue.submit(spec(dir.path(), "a"))["job_id"]
         .as_str()
         .unwrap()
@@ -210,13 +177,7 @@ fn a_running_job_can_be_cancelled() {
 fn wait_returns_early_and_reports_changes() {
     let dir = tempfile::tempdir().unwrap();
     let gate = Arc::new(AtomicBool::new(false));
-    let queue = JobQueue::start(
-        Arc::new(FakePipeline {
-            gate: Some(gate),
-            fail: false,
-        }),
-        always(),
-    );
+    let queue = JobQueue::start(fake_pipeline(Some(gate), false), always());
     let id = queue.submit(spec(dir.path(), "a"))["job_id"]
         .as_str()
         .unwrap()
@@ -239,13 +200,7 @@ fn wait_returns_early_and_reports_changes() {
 #[test]
 fn jobs_wait_for_access() {
     let dir = tempfile::tempdir().unwrap();
-    let queue = JobQueue::start(
-        Arc::new(FakePipeline {
-            gate: None,
-            fail: false,
-        }),
-        Arc::new(|| false),
-    );
+    let queue = JobQueue::start(fake_pipeline(None, false), Arc::new(|| false));
     let id = queue.submit(spec(dir.path(), "a"))["job_id"]
         .as_str()
         .unwrap()
@@ -260,13 +215,7 @@ fn jobs_wait_for_access() {
 fn shutdown_stops_a_running_job() {
     let dir = tempfile::tempdir().unwrap();
     let gate = Arc::new(AtomicBool::new(false));
-    let queue = JobQueue::start(
-        Arc::new(FakePipeline {
-            gate: Some(gate),
-            fail: false,
-        }),
-        always(),
-    );
+    let queue = JobQueue::start(fake_pipeline(Some(gate), false), always());
     queue.submit(spec(dir.path(), "a"));
     queue.submit(spec(dir.path(), "b"));
     queue.shutdown();
