@@ -8,13 +8,13 @@
 //! kill.
 
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::child::{self, Line};
 use crate::config::{VAD_CHUNK_SAMPLES as WINDOW, VAD_SAMPLE_RATE};
-use crate::diarizer::kill_and_reap;
 use crate::gpu::{self, SpeechDevice};
 use crate::model::Segment;
 use crate::report::CancelToken;
@@ -88,8 +88,8 @@ pub fn warm_up(paths: Paths) {
                 .spawn()
                 .map_err(could_not_start)
                 .and_then(|child| {
-                    wait(child, &CancelToken::new(), || {
-                        started.elapsed() > GRAPHICS_STALL
+                    child::wait(child, &CancelToken::new(), |_| {
+                        stop_after(GRAPHICS_STALL, started)
                     })
                 })
         });
@@ -122,17 +122,7 @@ pub fn transcribe_file(
     reporter: &Arc<dyn Reporter>,
 ) -> Result<Vec<Segment>> {
     cancel.check()?;
-    let missing = paths.validate_models();
-    if !missing.is_empty() {
-        return Err(Error::ModelNotFound(missing.join("\n")));
-    }
-    let rate = crate::audio::wav_sample_rate(audio_path)
-        .map_err(|e| Error::Transcription(format!("Could not load audio: {e}")))?;
-    if rate as usize != RATE {
-        return Err(Error::Transcription(format!(
-            "The speech model needs 16 kHz audio, got {rate} Hz"
-        )));
-    }
+    check_input(paths, audio_path)?;
     reporter.log("[Transcribe] Checking for speech…");
     let pieces = find_pieces(paths, audio_path, cancel)?;
     if pieces.is_empty() {
@@ -141,6 +131,44 @@ pub fn transcribe_file(
         return Ok(Vec::new());
     }
 
+    let work = WorkDir::new(paths)?;
+    write_pieces(audio_path, &pieces, &work.0.join("in"), cancel)?;
+    wait_for_warm_up(cancel, reporter)?;
+    let device = choose_device(paths, &work.0, cancel, reporter)?;
+    reporter.log(&format!("[Transcribe] {ENGINE_LABEL} on {device}"));
+    match run(paths, &work.0, &pieces, &device, cancel, reporter) {
+        Err(error) if device != Device::Processor && !matches!(error, Error::Cancelled) => {
+            log::warn!("The graphics card failed: {error}");
+            reporter.log("[Transcribe] The graphics card failed. Using the processor…");
+            let out = work.0.join("out");
+            std::fs::remove_dir_all(&out)?;
+            std::fs::create_dir(&out)?;
+            run(
+                paths,
+                &work.0,
+                &pieces,
+                &Device::Processor,
+                cancel,
+                reporter,
+            )?;
+        }
+        result => result?,
+    }
+    read_segments(&work.0.join("out"), &pieces)
+}
+
+fn check_input(paths: &Paths, audio_path: &Path) -> Result<()> {
+    let missing = paths.validate_models();
+    if !missing.is_empty() {
+        return Err(Error::ModelNotFound(missing.join("\n")));
+    }
+    let rate = crate::audio::wav_sample_rate(audio_path)
+        .map_err(|e| Error::Transcription(format!("Could not load audio: {e}")))?;
+    if rate != VAD_SAMPLE_RATE {
+        return Err(Error::Transcription(format!(
+            "The speech model needs 16 kHz audio, got {rate} Hz"
+        )));
+    }
     // The pieces are a second copy of the audio.
     let needed = std::fs::metadata(audio_path)?.len();
     if crate::outputs::free_space(&paths.temp_dir).is_some_and(|free| free < needed) {
@@ -149,46 +177,27 @@ pub fn transcribe_file(
             needed.div_ceil(1024 * 1024)
         )));
     }
-    let work = WorkDir::new(paths)?;
-    write_pieces(audio_path, &pieces, &work.0.join("in"), cancel)?;
-    wait_for_warm_up(cancel, reporter)?;
-    let device = choose_device(paths, &work.0, cancel, reporter)?;
-    reporter.log(&format!("[Transcribe] {ENGINE_LABEL} on {device}"));
-    if device != Device::Processor {
-        match run(paths, &work.0, &pieces, &device, cancel, reporter) {
-            Err(Error::Cancelled) => return Err(Error::Cancelled),
-            Err(error) => {
-                log::warn!("The graphics card failed: {error}");
-                reporter.log("[Transcribe] The graphics card failed. Using the processor…");
-                std::fs::remove_dir_all(work.0.join("out"))?;
-                std::fs::create_dir(work.0.join("out"))?;
-                run(
-                    paths,
-                    &work.0,
-                    &pieces,
-                    &Device::Processor,
-                    cancel,
-                    reporter,
-                )?;
-            }
-            Ok(()) => {}
-        }
-    } else {
-        run(paths, &work.0, &pieces, &device, cancel, reporter)?;
-    }
+    Ok(())
+}
 
+/// The text of every piece, in order.
+fn read_segments(out: &Path, pieces: &[Piece]) -> Result<Vec<Segment>> {
     let mut segments = Vec::new();
     for (index, piece) in pieces.iter().enumerate() {
-        let text = std::fs::read_to_string(work.0.join(format!("out/{index:06}.wav.txt")))
-            .map_err(|e| {
-                Error::Transcription(format!(
-                    "The speech model returned nothing for the part at {}: {e}",
-                    crate::ffmpeg::fmt_duration(piece.audio.0 as f64 / RATE as f64)
-                ))
-            })?;
+        let text = std::fs::read_to_string(text_file(out, index)).map_err(|e| {
+            Error::Transcription(format!(
+                "The speech model returned nothing for the part at {}: {e}",
+                crate::ffmpeg::fmt_duration(piece.audio.0 as f64 / RATE as f64)
+            ))
+        })?;
         segments.extend(split_at_pauses(text.trim(), &piece.speech));
     }
     Ok(add_opening_quotes(segments))
+}
+
+/// Where the speech program writes the text of `in/<index>.wav`.
+fn text_file(out: &Path, index: usize) -> PathBuf {
+    out.join(format!("{index:06}.wav.txt"))
 }
 
 /// The model sometimes writes only the closing mark of a quotation. The opening
@@ -392,19 +401,10 @@ fn write_pieces(audio: &Path, pieces: &[Piece], dir: &Path, cancel: &CancelToken
 }
 
 fn command(paths: &Paths, work: &Path) -> Command {
-    let mut command = Command::new(&paths.openasr_bin);
+    let mut command = child::command(&paths.openasr_bin);
     command
         .env("OPENASR_OFFLINE", "1")
-        .env("OPENASR_HOME", work.join("home"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
+        .env("OPENASR_HOME", work.join("home"));
     command
 }
 
@@ -459,17 +459,18 @@ fn choose_device(
 /// Graphics built into the processor is slower than the processor itself, so
 /// only a separate card counts. `doctor` lists one as `Vulkan0 (gpu, ...)`.
 fn has_graphics_card(paths: &Paths, work: &Path, cancel: &CancelToken) -> Result<bool> {
-    let list = work.join("devices.txt");
     let child = command(paths, work)
         .arg("doctor")
-        .stdout(std::fs::File::create(&list)?)
         .spawn()
         .map_err(could_not_start)?;
     let started = Instant::now();
-    match wait(child, cancel, || {
-        started.elapsed() > Duration::from_secs(30)
-    }) {
-        Ok(_) => Ok(String::from_utf8_lossy(&std::fs::read(&list)?).contains(" (gpu, ")),
+    let mut found = false;
+    let result = child::wait(child, cancel, |line| {
+        found |= matches!(line, Some(Line::Out(line)) if line.contains(" (gpu, "));
+        stop_after(Duration::from_secs(30), started)
+    });
+    match result {
+        Ok(_) => Ok(found),
         Err(Error::Cancelled) => Err(Error::Cancelled),
         Err(error) => {
             log::warn!("Could not list the graphics cards: {error}");
@@ -482,29 +483,13 @@ fn could_not_start(error: std::io::Error) -> Error {
     Error::Transcription(format!("The speech model could not start: {error}"))
 }
 
-/// Wait for the child to exit. Stop, or `stalled` returning true, ends it.
-fn wait(
-    mut child: Child,
-    cancel: &CancelToken,
-    mut stalled: impl FnMut() -> bool,
-) -> Result<ExitStatus> {
-    #[cfg(windows)]
-    crate::win_job::assign(&child);
-    let error = loop {
-        if cancel.is_cancelled() {
-            break Error::Cancelled;
-        }
-        match child.try_wait() {
-            Ok(Some(status)) => return Ok(status),
-            Ok(None) if stalled() => {
-                break Error::Transcription("The speech model stopped responding.".into());
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
-            Err(error) => break error.into(),
-        }
-    };
-    kill_and_reap(&mut child);
-    Err(error)
+fn stop_after(limit: Duration, since: Instant) -> Result<()> {
+    if since.elapsed() > limit {
+        return Err(Error::Transcription(
+            "The speech model stopped responding.".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Decode every piece in `work/in` into `work/out`.
@@ -517,7 +502,6 @@ fn run(
     reporter: &Arc<dyn Reporter>,
 ) -> Result<()> {
     let out = work.join("out");
-    let log_path = work.join("log.txt");
     let mut command = command(paths, work);
     if let Device::Card(card) = device {
         command.env("GGML_VK_VISIBLE_DEVICES", card.index.to_string());
@@ -541,16 +525,27 @@ fn run(
             "OPENASR_GGML_CPU_THREADS",
             crate::config::num_threads().to_string(),
         )
-        .stderr(std::fs::File::create(&log_path)?)
         .spawn()
         .map_err(could_not_start)?;
 
     let last = pieces.last().map_or(1, |piece| piece.audio.1).max(1);
     let mut done = 0;
     let mut moved = Instant::now();
-    let status = wait(child, cancel, || {
+    let mut lines = Vec::new();
+    let mut skipped_card = false;
+    let status = child::wait(child, cancel, |line| {
+        if let Some(Line::Err(line)) = line {
+            // "auto" falls back without an error; every piece reports its device.
+            if *device != Device::Processor && !skipped_card && line.contains(" backend=cpu ") {
+                skipped_card = true;
+                reporter.log(
+                    "[Transcribe] The graphics card could not be used. Running on the processor",
+                );
+            }
+            lines.push(line);
+        }
         // Pieces are decoded in order, one text file each.
-        while done < pieces.len() && out.join(format!("{done:06}.wav.txt")).is_file() {
+        while done < pieces.len() && text_file(&out, done).is_file() {
             done += 1;
             if done == 1 {
                 reporter.log("[Transcribe] First part done");
@@ -558,14 +553,15 @@ fn run(
             moved = Instant::now();
             reporter.progress(pieces[done - 1].audio.1 as f64 / last as f64);
         }
-        *device != Device::Processor && moved.elapsed() > GRAPHICS_STALL
+        match device {
+            Device::Processor => Ok(()),
+            Device::AnyCard | Device::Card(_) => stop_after(GRAPHICS_STALL, moved),
+        }
     })?;
     if status.success() {
         reporter.progress(1.0);
         return Ok(());
     }
-    let log = String::from_utf8_lossy(&std::fs::read(&log_path).unwrap_or_default()).into_owned();
-    let lines: Vec<&str> = log.lines().collect();
     Err(Error::Transcription(format!(
         "The speech model stopped with code {:?}.\n\n{}",
         status.code(),

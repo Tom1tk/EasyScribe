@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use easyscribe_core::diarizer::DiarizationEngine;
+use easyscribe_core::diarizer;
 use easyscribe_core::{audio, outputs, rename, transcriber};
 use rune::TextEdit;
 
@@ -325,9 +325,8 @@ impl AppState {
         }
         let duration = audio::wav_duration(self.last_recording.as_ref()?).ok()?;
         let speech = transcriber::transcript_speech_seconds(&self.last_segments).min(duration);
-        let engine = DiarizationEngine::new(self.paths.clone());
-        let estimate = outputs::capitalize_first(&easyscribe_core::diarizer::fmt_estimate(
-            engine.estimate_seconds(duration, Some(speech)),
+        let estimate = outputs::capitalize_first(&diarizer::fmt_estimate(
+            diarizer::estimate_seconds(&self.paths, duration, Some(speech)),
         ));
         let basis = format!(
             "Based on {} of audio, with {} of speech. You can keep using your computer and stop at any time.",
