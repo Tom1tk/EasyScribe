@@ -89,7 +89,7 @@ fn convert(
     ));
     log(format!("[ffmpeg] Temp file: {}", file_name(temp)));
     let child = child::command(&paths.ffmpeg_bin)
-        .arg("-y")
+        .args(["-y", "-hide_banner"])
         .args(LOCAL_FILES_ONLY)
         .arg("-i")
         .arg(input)
