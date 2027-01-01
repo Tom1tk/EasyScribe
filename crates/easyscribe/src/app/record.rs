@@ -38,7 +38,7 @@ impl AppState {
     }
 
     pub fn choose_recordings_folder(&mut self) {
-        if self.ui != UiState::Idle {
+        if !self.idle() {
             return;
         }
         let current = self.effective_recordings_dir();
@@ -51,7 +51,7 @@ impl AppState {
     }
 
     pub fn reset_recordings_folder(&mut self) {
-        if self.ui != UiState::Idle {
+        if !self.idle() {
             return;
         }
         if self.settings.save_recordings_dir(None).is_ok() {
@@ -60,30 +60,34 @@ impl AppState {
     }
 
     pub fn toggle_recording(&mut self) {
-        match self.ui {
-            UiState::Idle => self.start_recording(),
-            UiState::Recording if !self.stopping() => self.stop_recording(),
-            _ => {}
+        if self.idle() {
+            self.start_recording();
+        } else if self.job == Job::Record && !self.stopping() {
+            self.stop_recording();
         }
     }
 
     /// Pause or resume the microphone without ending the session. Paused time
     /// is left out of the timer, the WAV and any live transcript.
     pub fn toggle_pause(&mut self) {
-        if self.ui != UiState::Recording || !self.record_capturing || self.stopping() {
+        if self.phase() != Phase::Recording || !self.record_capturing || self.stopping() {
             return;
         }
         let Some(pause) = self.record_pause.clone() else {
             return;
         };
-        self.record_paused = !self.record_paused;
-        if self.record_paused {
+        if pause.is_paused() {
+            pause.resume();
+            if let Some(activity) = &mut self.activity {
+                activity.apply_status(Status::Recording);
+            }
+            self.push_log("[Record] Resumed".into());
+        } else {
             pause.pause();
             self.level = 0.0;
             if let Some(activity) = &mut self.activity {
                 activity.status = Status::Recording;
                 activity.title = "Recording paused".into();
-                activity.tone = Tone::Amber;
                 activity.bar = BarMode::Idle;
                 activity.message = Some((
                     "Recording is paused. Select Resume to continue, or Stop recording to save what you have."
@@ -92,12 +96,6 @@ impl AppState {
                 ));
             }
             self.push_log("[Record] Paused".into());
-        } else {
-            pause.resume();
-            if let Some(activity) = &mut self.activity {
-                activity.apply_status(Status::Recording);
-            }
-            self.push_log("[Record] Resumed".into());
         }
     }
 
@@ -109,13 +107,12 @@ impl AppState {
         self.timer_seconds = 0.0;
         self.level = 0.0;
         self.record_capturing = false;
-        self.record_paused = false;
         self.live.clear();
         self.live_open.clear();
         self.last_transcript = None;
         self.last_segments.clear();
         self.last_recording = None;
-        let stop = self.begin(Job::Record, UiState::Recording, Status::LoadingModel);
+        let stop = self.begin(Job::Record, Status::LoadingModel);
         let pause = PauseToken::new();
         self.record_pause = Some(pause.clone());
         let request = workers::RecordRequest {
@@ -152,11 +149,7 @@ impl AppState {
             return;
         };
         let output = outputs::speakers_output(&transcript);
-        let cancel = self.begin(
-            Job::FindSpeakers,
-            UiState::Running,
-            Status::IdentifyingSpeakers,
-        );
+        let cancel = self.begin(Job::FindSpeakers, Status::IdentifyingSpeakers);
         workers::spawn_find_speakers(
             self.paths.clone(),
             audio,
@@ -195,7 +188,6 @@ impl AppState {
             rows,
             reply: Some(reply),
         });
-        self.ui = UiState::Running;
         self.changed_at = Instant::now();
         self.log_open = false;
         if let Some(activity) = &mut self.activity {

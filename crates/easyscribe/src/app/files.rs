@@ -9,7 +9,7 @@ use super::*;
 
 impl AppState {
     pub fn add_files(&mut self, paths: Vec<PathBuf>) {
-        if self.ui != UiState::Idle || self.mode != Mode::Files {
+        if !self.idle() || self.mode != Mode::Files {
             return;
         }
         let mut skipped: Vec<PathBuf> = Vec::new();
@@ -46,7 +46,7 @@ impl AppState {
     }
 
     pub fn remove_file(&mut self, index: usize) {
-        if self.ui != UiState::Idle {
+        if !self.idle() {
             return;
         }
         if index < self.files.len() {
@@ -55,7 +55,7 @@ impl AppState {
     }
 
     pub fn clear_files(&mut self) {
-        if self.ui != UiState::Idle {
+        if !self.idle() {
             return;
         }
         self.files.clear();
@@ -63,7 +63,7 @@ impl AppState {
     }
 
     pub fn choose_files(&mut self) {
-        if self.ui != UiState::Idle || self.mode != Mode::Files {
+        if !self.idle() || self.mode != Mode::Files {
             return;
         }
         let files = dialogs::pick_files();
@@ -73,7 +73,7 @@ impl AppState {
     }
 
     pub fn choose_output_folder(&mut self) {
-        if self.ui != UiState::Idle {
+        if !self.idle() {
             return;
         }
         if let Some(folder) = dialogs::pick_folder("Choose where to save transcripts", None) {
@@ -133,18 +133,17 @@ impl AppState {
                 file.state = FileState::Waiting;
             }
         }
-        let cancel = self.begin(job, UiState::Running, Status::ExtractingAudio);
+        let cancel = self.begin(job, Status::ExtractingAudio);
         workers::spawn_batch(self.paths.clone(), request, cancel, self.outbox());
         self.wake();
     }
 
     /// Clear the last result and log, and show `status` for a new job.
-    pub(super) fn begin(&mut self, job: Job, ui: UiState, status: Status) -> CancelToken {
+    pub(super) fn begin(&mut self, job: Job, status: Status) -> CancelToken {
         self.job = job;
-        self.ui = ui;
         self.changed_at = Instant::now();
         self.log.clear();
-        self.rename_visible = false;
+        self.rename_targets.clear();
         self.find_card = None;
         let mut activity = Activity::default();
         activity.apply_status(status);
@@ -160,7 +159,7 @@ impl AppState {
             return;
         }
         self.activity = None;
-        self.rename_visible = false;
+        self.rename_targets.clear();
         self.find_card = None;
         self.drop_note = None;
         self.live.clear();

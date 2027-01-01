@@ -11,7 +11,7 @@ use easyscribe_core::{Segment, Status};
 
 use crate::app::{
     Activity, AppState, Event, FileEntry, FileState, FindCard, Job, Mode, PreparingState,
-    RecordMode, SettingsTab, UiState,
+    RecordMode, SettingsTab,
 };
 use crate::workers::{BatchDone, BatchEnd, FindEnd, RecordEnd};
 
@@ -74,7 +74,7 @@ fn add(s: &mut AppState, count: usize) {
 
 fn work(s: &mut AppState, job: Job, status: Status) {
     s.job = job;
-    s.ui = UiState::Running;
+    s.cancel = Some(easyscribe_core::CancelToken::new());
     s.activity = Some(Activity::default());
     s.apply(Event::Status(status));
 }
@@ -102,7 +102,7 @@ fn finish(s: &mut AppState, end: BatchEnd) {
 
 fn show_rename(s: &mut AppState, stem: &str, note: &str) {
     // The sample files do not exist, so the app itself hides this row.
-    s.rename_visible = true;
+    s.rename_targets = vec![at(stem)];
     s.rename_edit = rune::TextEdit::new(stem);
     s.rename_note = note.into();
 }
@@ -140,7 +140,6 @@ fn running(s: &mut AppState) {
 
 fn stopping(s: &mut AppState) {
     running(s);
-    s.cancel = Some(easyscribe_core::CancelToken::new());
     s.cancel_job();
 }
 
@@ -239,7 +238,6 @@ fn recording(s: &mut AppState) {
     record(s);
     s.record_mode = RecordMode::Best;
     work(s, Job::Record, Status::Recording);
-    s.ui = UiState::Recording;
     s.apply(Event::RecordStarted);
     s.timer_seconds = 83.0;
     s.level = 0.62;
@@ -266,7 +264,6 @@ fn live(s: &mut AppState) {
 
 fn saving(s: &mut AppState) {
     live(s);
-    s.cancel = Some(easyscribe_core::CancelToken::new());
     s.toggle_recording();
 }
 
@@ -309,7 +306,7 @@ fn find(s: &mut AppState) {
 
 fn finding(s: &mut AppState) {
     find(s);
-    s.rename_visible = false;
+    s.rename_targets.clear();
     work(s, Job::FindSpeakers, Status::IdentifyingSpeakers);
 }
 

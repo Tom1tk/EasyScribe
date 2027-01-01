@@ -53,13 +53,6 @@ pub enum Mode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UiState {
-    Idle,
-    Running,
-    Recording,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileState {
     Waiting,
     Working,
@@ -137,13 +130,10 @@ pub enum RecordMode {
     Live,
 }
 
+/// The colour of the note under the rename row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
     Muted,
-    Ink,
-    Teal,
-    Amber,
-    Coral,
     Green,
     Crimson,
 }
@@ -152,10 +142,6 @@ impl Tone {
     pub fn color(self) -> rune::Color {
         match self {
             Self::Muted => C.muted,
-            Self::Ink => C.ink,
-            Self::Teal => C.teal_ink,
-            Self::Amber => C.amber_ink,
-            Self::Coral => C.coral_ink,
             Self::Green => C.green_ink,
             Self::Crimson => C.crimson,
         }
@@ -179,7 +165,6 @@ pub enum MessageKind {
 pub struct Activity {
     pub status: Status,
     pub title: String,
-    pub tone: Tone,
     pub detail: String,
     pub bar: BarMode,
     pub progress: f32,
@@ -193,7 +178,6 @@ impl Default for Activity {
         Self {
             status: Status::Ready,
             title: String::new(),
-            tone: Tone::Muted,
             detail: String::new(),
             bar: BarMode::Idle,
             progress: 0.0,
@@ -206,18 +190,20 @@ impl Default for Activity {
 impl Activity {
     pub fn apply_status(&mut self, status: Status) {
         self.status = status;
-        (self.tone, self.bar) = match status {
-            Status::Ready | Status::Cancelled => (Tone::Muted, BarMode::Idle),
-            Status::LoadingModel | Status::ExtractingAudio => (Tone::Ink, BarMode::Busy),
-            Status::Transcribing | Status::WritingTranscript => (Tone::Teal, BarMode::Determinate),
-            Status::IdentifyingSpeakers => (Tone::Amber, BarMode::Busy),
-            Status::NamingSpeakers => (Tone::Amber, BarMode::Idle),
-            Status::Recording | Status::Finishing | Status::SavingRecording => {
-                (Tone::Coral, BarMode::Busy)
-            }
-            Status::Cancelling => (Tone::Muted, BarMode::Busy),
-            Status::Done => (Tone::Green, BarMode::Idle),
-            Status::Failed => (Tone::Crimson, BarMode::Idle),
+        self.bar = match status {
+            Status::Ready
+            | Status::Cancelled
+            | Status::NamingSpeakers
+            | Status::Done
+            | Status::Failed => BarMode::Idle,
+            Status::Transcribing | Status::WritingTranscript => BarMode::Determinate,
+            Status::LoadingModel
+            | Status::ExtractingAudio
+            | Status::IdentifyingSpeakers
+            | Status::Recording
+            | Status::Finishing
+            | Status::SavingRecording
+            | Status::Cancelling => BarMode::Busy,
         };
         self.title = status.title().into();
         self.progress = 0.0;
@@ -304,7 +290,6 @@ pub struct PreparingState {
 pub struct AppState {
     pub paths: Paths,
     pub mode: Mode,
-    pub ui: UiState,
     pub job: Job,
     /// When the screen last changed. See `SETTLE`.
     changed_at: Instant,
@@ -329,7 +314,6 @@ pub struct AppState {
     pub level: f32,
     /// The microphone is open and samples are arriving (Pause can act).
     pub record_capturing: bool,
-    pub record_paused: bool,
     pub record_pause: Option<PauseToken>,
     /// What was said so far, one entry for each stretch of speech.
     pub live: Vec<String>,
@@ -359,7 +343,6 @@ pub struct AppState {
     pub last_recording: Option<PathBuf>,
     pub last_segments: Vec<Segment>,
 
-    pub rename_visible: bool,
     pub rename_edit: TextEdit,
     pub rename_note: String,
     pub rename_note_tone: Tone,
@@ -372,6 +355,7 @@ pub struct AppState {
     pub tx: Sender<Event>,
     pub rx: Receiver<Event>,
     pub waker: Option<Waker>,
+    /// The running job's stop switch; `None` when nothing runs.
     pub cancel: Option<CancelToken>,
     pub settings: Settings,
     pub preparing: Option<PreparingState>,
@@ -391,7 +375,6 @@ impl AppState {
             diarization_available: init.paths.diarization_available(),
             paths: init.paths,
             mode: Mode::Files,
-            ui: UiState::Idle,
             job: Job::Files,
             changed_at: Instant::now(),
             files: Vec::new(),
@@ -409,7 +392,6 @@ impl AppState {
             timer_seconds: 0.0,
             level: 0.0,
             record_capturing: false,
-            record_paused: false,
             record_pause: None,
             live: Vec::new(),
             live_open: String::new(),
@@ -428,7 +410,6 @@ impl AppState {
             last_transcript: None,
             last_recording: None,
             last_segments: Vec::new(),
-            rename_visible: false,
             rename_edit: TextEdit::new(""),
             rename_note: String::new(),
             rename_note_tone: Tone::Muted,
@@ -458,12 +439,23 @@ impl AppState {
     }
 
     pub fn idle(&self) -> bool {
-        self.ui == UiState::Idle
+        self.cancel.is_none()
     }
 
     /// Stop was pressed and the worker has not ended yet.
     pub fn stopping(&self) -> bool {
-        !self.idle() && self.cancel.as_ref().is_some_and(CancelToken::is_cancelled)
+        self.cancel.as_ref().is_some_and(CancelToken::is_cancelled)
+    }
+
+    pub fn record_paused(&self) -> bool {
+        self.record_pause
+            .as_ref()
+            .is_some_and(PauseToken::is_paused)
+    }
+
+    /// The rename row is shown while there is something to rename.
+    pub fn rename_visible(&self) -> bool {
+        !self.rename_targets.is_empty()
     }
 
     /// The screen has been up long enough for a click to be meant for it.
@@ -541,9 +533,7 @@ impl AppState {
             Event::Prepared(prepared) => self.adopt_prepared(prepared),
             Event::PrepareFailed(error) => self.fail_preparing(error),
             Event::RecordStarted => {
-                self.ui = UiState::Recording;
                 self.record_capturing = true;
-                self.record_paused = false;
                 self.timer_seconds = 0.0;
                 if let Some(pause) = &self.record_pause {
                     pause.resume();
