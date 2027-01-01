@@ -13,167 +13,195 @@ mod mcp;
 mod platform;
 #[cfg(feature = "snap")]
 mod scenes;
+mod selftest;
 mod settings_view;
 mod theme;
 mod views;
 mod widgets;
 mod workers;
 
-use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::ffi::OsString;
+use std::path::Path;
+use std::process::exit;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use easyscribe_core::{Paths, payload};
-use rune::{AppSpec, Cx, El, Tx, Waker};
+use easyscribe_core::{Paths, diarizer, logger, payload};
+use rune::{AppSpec, Tx};
 
 use app::{AppState, Init};
 
-static PATHS: OnceLock<Paths> = OnceLock::new();
-/// Set before `rune::run`; `AppSpec::init` is a plain function pointer.
+/// Arguments that make `rune` render without opening a window (`snap` builds only).
+const SCREENSHOT_FLAGS: [&str; 5] = [
+    "--snap",
+    "--scene",
+    "--list-scenes",
+    "--script",
+    "--desktop",
+];
+
+/// Set before the window opens; the window's `setup` is a plain function pointer.
 static FIRST_RUN: AtomicBool = AtomicBool::new(false);
 /// Process start time, shared with the UI thread so a first launch can log the
 /// same startup timings as a cached launch.
-pub(crate) static PROCESS_START: OnceLock<Instant> = OnceLock::new();
+static PROCESS_START: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 /// Seconds since the process started, for startup timing lines.
 pub(crate) fn startup_elapsed() -> f64 {
-    PROCESS_START
-        .get()
-        .map(|start| start.elapsed().as_secs_f64())
-        .unwrap_or(0.0)
+    PROCESS_START.elapsed().as_secs_f64()
+}
+
+/// What this process was started to do. Only [`Launch::Window`] opens the window.
+enum Launch {
+    /// `--worker diarize --wav <path>`: the child process that finds speakers.
+    FindSpeakers { wav: OsString },
+    /// `--mcp`
+    AgentServer,
+    /// `--selftest`
+    SelfTest,
+    /// `--check-start`
+    CheckStart,
+    /// `headless` is for screenshot tools: no instance lock, log file or startup dialogs.
+    Window { headless: bool },
+}
+
+impl Launch {
+    /// `Err` says what is wrong with a worker command line.
+    fn parse(args: &[OsString]) -> Result<Self, String> {
+        // `OsString` keeps a non-Unicode recording path usable.
+        let mut rest = args.iter();
+        let (mut worker, mut wav) = (None, None);
+        while let Some(arg) = rest.next() {
+            match arg.to_str() {
+                Some("--worker") => worker = Some(rest.next()),
+                Some("--wav") => wav = rest.next(),
+                _ => {}
+            }
+        }
+        if let Some(mode) = worker {
+            let mode = mode.ok_or("--worker needs a mode")?;
+            if mode != "diarize" {
+                return Err(format!("Unknown worker mode: {}", mode.to_string_lossy()));
+            }
+            let wav = wav.ok_or("--worker diarize needs --wav <path>")?.clone();
+            return Ok(Self::FindSpeakers { wav });
+        }
+        let has = |flag: &str| args.iter().any(|arg| arg == flag);
+        Ok(if has("--mcp") {
+            Self::AgentServer
+        } else if has("--selftest") {
+            Self::SelfTest
+        } else if has("--check-start") {
+            Self::CheckStart
+        } else {
+            let screenshot_tool = cfg!(feature = "snap") && SCREENSHOT_FLAGS.into_iter().any(has);
+            let headless = screenshot_tool || std::env::var_os("EASYSCRIBE_HEADLESS").is_some();
+            Self::Window { headless }
+        })
+    }
 }
 
 fn main() {
-    let process_start = Instant::now();
-    PROCESS_START.set(process_start).ok();
+    LazyLock::force(&PROCESS_START);
     easyscribe_core::offline::install();
-    if let Some(code) = worker_mode() {
-        std::process::exit(code);
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    match Launch::parse(&args) {
+        Ok(Launch::FindSpeakers { wav }) => exit(find_speakers(Path::new(&wav))),
+        Ok(Launch::AgentServer) => exit(mcp::run()),
+        Ok(Launch::SelfTest) => exit(selftest::run(&tool_paths())),
+        // The program files are in place, and nothing more is asked for.
+        Ok(Launch::CheckStart) => {
+            tool_paths();
+        }
+        Ok(Launch::Window { headless }) => open_window(headless),
+        Err(problem) => {
+            eprintln!("{problem}");
+            exit(2);
+        }
     }
-    if mcp::requested() {
-        std::process::exit(mcp::run());
-    }
-    let headless = std::env::args().any(|a| {
-        matches!(a.as_str(), "--selftest" | "--check-start")
-            || cfg!(feature = "snap")
-                && matches!(
-                    a.as_str(),
-                    "--snap" | "--scene" | "--list-scenes" | "--script" | "--desktop"
-                )
-    }) || std::env::var_os("EASYSCRIBE_HEADLESS").is_some();
+}
 
+fn find_speakers(wav: &Path) -> i32 {
+    match Paths::discover() {
+        Ok(paths) => diarizer::run_diarize_worker(&paths, wav),
+        Err(error) => {
+            eprintln!("The diarization worker could not prepare its files: {error}");
+            1
+        }
+    }
+}
+
+/// What `--selftest` and `--check-start` need before they run. Never a dialog.
+fn tool_paths() -> Paths {
+    platform::set_app_identity();
+    paths_or_exit(Paths::discover(), true)
+}
+
+fn paths_or_exit(paths: easyscribe_core::Result<Paths>, headless: bool) -> Paths {
+    paths.unwrap_or_else(|error| {
+        let text = format!("EasyScribe could not prepare its program files:\n\n{error}");
+        if headless {
+            eprintln!("{text}");
+        } else {
+            dialogs::error("EasyScribe cannot start", &text);
+        }
+        exit(1)
+    })
+}
+
+/// Take the instance lock, do what must happen before the window, and show it.
+fn open_window(headless: bool) {
     // One GUI instance per user. Without this, a second launch deletes the
     // first one's temp files, offers to recover its live recording, and can
     // extract over the runtime it is using.
-    let _instance_lock = if headless {
-        None
-    } else {
-        match payload::acquire_instance_lock() {
-            Ok(file) => Some(file),
-            Err(error) => {
-                dialogs::error("EasyScribe is already running", &error.to_string());
-                std::process::exit(0);
-            }
-        }
-    };
-
+    let _instance_lock = (!headless).then(|| {
+        payload::acquire_instance_lock().unwrap_or_else(|error| {
+            dialogs::error("EasyScribe is already running", &error.to_string());
+            exit(0)
+        })
+    });
     platform::set_app_identity();
-
     // Start file logging before the payload check. A first launch creates its
     // splash window and unpacks the runtime before `app::startup` runs, so
     // without this the splash, prepare and first-window timings never reach
     // the log. `logger::setup` is idempotent.
-    if !headless {
-        let logs_dir = payload::data_root_before_prepare().join("logs");
-        if let Err(error) = easyscribe_core::logger::setup(&logs_dir) {
-            eprintln!("EasyScribe: could not start file logging: {error}");
-        }
+    if !headless
+        && let Err(error) = logger::setup(&payload::data_root_before_prepare().join("logs"))
+    {
+        eprintln!("EasyScribe: could not start file logging: {error}");
     }
-
     // A first launch shows its unpacking progress in the window. Cached
-    // launches, development builds and headless snapshots take the direct path
-    // and behave exactly as before.
+    // launches, development builds and headless snapshots take the direct path.
     let first_run = !headless && payload::needs_prepare().unwrap_or(false);
     let paths = if first_run {
-        match Paths::at(payload::data_root()) {
-            Ok(paths) => paths,
-            Err(error) => {
-                dialogs::error(
-                    "EasyScribe cannot start",
-                    &format!("EasyScribe could not prepare its program files:\n\n{error}"),
-                );
-                std::process::exit(1);
-            }
-        }
+        Paths::at(payload::data_root())
     } else {
-        match Paths::discover() {
-            Ok(paths) => paths,
-            Err(error) => {
-                let text = format!("EasyScribe could not prepare its program files:\n\n{error}");
-                if headless {
-                    eprintln!("{text}");
-                } else {
-                    dialogs::error("EasyScribe cannot start", &text);
-                }
-                std::process::exit(1);
-            }
-        }
+        Paths::discover()
     };
-
+    let paths = paths_or_exit(paths, headless);
     if !headless && !first_run {
         app::startup(&paths);
         log::info!(
             "startup: paths ready in {:.3}s, payload prepare {:.3}s",
-            process_start.elapsed().as_secs_f64(),
+            startup_elapsed(),
             payload::last_prepare_seconds()
         );
         app::recover_before_ui(&paths);
-        if let Some(message) = app::startup_error(&paths) {
-            dialogs::error("EasyScribe cannot start", &message);
-            std::process::exit(1);
-        }
-        if let Some(problem) = platform::processor_problem() {
-            dialogs::error("EasyScribe cannot start", &problem);
-            std::process::exit(1);
-        }
     }
-
-    if std::env::args().any(|arg| arg == "--selftest") {
-        std::process::exit(run_selftest(&paths));
-    }
-    // The program files are in place, and nothing more is asked for.
-    if std::env::args().any(|arg| arg == "--check-start") {
-        return;
-    }
-
-    let cleanup_data = paths.data_dir.clone();
-    let cleanup_paths = paths.clone();
-    let cleanup_base = paths.base_dir.clone();
-    let _ = PATHS.set(paths);
     FIRST_RUN.store(first_run, Ordering::Relaxed);
+    run_window(paths, first_run);
+}
 
-    let height = initial_height();
-    let spec = AppSpec {
-        title: concat!("EasyScribe ", env!("CARGO_PKG_VERSION")).into(),
-        size: (900.0, height),
-        min_size: Some((760.0, 600.0)),
-        init,
-        view,
-        #[cfg(feature = "snap")]
-        scenes: scenes::SCENES,
-        #[cfg(not(feature = "snap"))]
-        scenes: &[],
-        fonts: &[
-            include_bytes!("../../../assets/fonts/AtkinsonHyperlegibleNext.ttf"),
-            include_bytes!("../../../assets/fonts/AtkinsonHyperlegibleMono.ttf"),
-        ],
-        families: ("Atkinson Hyperlegible Next", "Atkinson Hyperlegible Mono"),
-        setup: Some(setup),
-        poll: Some(poll),
-        on_key: Some(on_key),
-    };
-    rune::App::new(spec)
+fn run_window(paths: Paths, first_run: bool) {
+    let cleanup = paths.clone();
+    rune::App::new(window_spec())
+        .init(move || {
+            AppState::new(Init {
+                paths,
+                preparing: first_run,
+            })
+        })
         // Mac: a normal title bar. By default the window buttons lie on the tabs.
         .chrome(rune::Chrome {
             full_size_content: false,
@@ -181,10 +209,7 @@ fn main() {
         })
         .on_window(move |window| {
             platform::set_window_icon(window);
-            log::info!(
-                "startup: first window after {:.3}s",
-                process_start.elapsed().as_secs_f64()
-            );
+            log::info!("startup: first window after {:.3}s", startup_elapsed());
             // Start the old-runtime cleanup only once the window exists, so
             // deleting a previous ~1.9 GB runtime never delays the first frame.
             // A first launch cleans up after its own extraction via
@@ -192,10 +217,10 @@ fn main() {
             static CLEANUP: std::sync::Once = std::sync::Once::new();
             if !first_run {
                 CLEANUP.call_once(|| {
-                    payload::spawn_cleanup(cleanup_data.clone(), cleanup_base.clone());
-                    app::spawn_agent_copy(&cleanup_paths);
+                    payload::spawn_cleanup(cleanup.data_dir.clone(), cleanup.base_dir.clone());
+                    app::spawn_agent_copy(&cleanup);
                     if cfg!(target_os = "macos") {
-                        easyscribe_core::openasr::warm_up(cleanup_paths.clone());
+                        easyscribe_core::openasr::warm_up(cleanup.clone());
                     }
                 });
             }
@@ -204,461 +229,30 @@ fn main() {
         .run();
 }
 
-/// Hidden child-process entry points. The main window is never created.
-fn worker_mode() -> Option<i32> {
-    // args_os keeps a non-Unicode recording path usable. The old args()
-    // iterator panicked before the worker could report an error.
-    let mut args = std::env::args_os().skip(1);
-    let mut worker = false;
-    let mut mode = None;
-    let mut wav = None;
-    while let Some(arg) = args.next() {
-        match arg.to_str() {
-            Some("--worker") => {
-                worker = true;
-                mode = args.next();
+fn window_spec() -> AppSpec<AppState> {
+    AppSpec {
+        min_size: Some((760.0, 600.0)),
+        #[cfg(feature = "snap")]
+        scenes: scenes::SCENES,
+        fonts: &[
+            include_bytes!("../../../assets/fonts/AtkinsonHyperlegibleNext.ttf"),
+            include_bytes!("../../../assets/fonts/AtkinsonHyperlegibleMono.ttf"),
+        ],
+        families: ("Atkinson Hyperlegible Next", "Atkinson Hyperlegible Mono"),
+        setup: Some(|s, waker| {
+            s.set_waker(waker);
+            if FIRST_RUN.load(Ordering::Relaxed) {
+                s.begin_prepare();
             }
-            Some("--wav") => wav = args.next(),
-            _ => {}
-        }
-    }
-    if !worker {
-        return None;
-    }
-    let Some(mode) = mode else {
-        eprintln!("--worker needs a mode");
-        return Some(2);
-    };
-    if mode.to_str() != Some("diarize") {
-        eprintln!("Unknown worker mode: {}", mode.to_string_lossy());
-        return Some(2);
-    }
-    let Some(wav) = wav else {
-        eprintln!("--worker diarize needs --wav <path>");
-        return Some(2);
-    };
-    let paths = match Paths::discover() {
-        Ok(paths) => paths,
-        Err(error) => {
-            eprintln!("The diarization worker could not prepare its files: {error}");
-            return Some(1);
-        }
-    };
-    Some(easyscribe_core::diarizer::run_diarize_worker(
-        &paths,
-        std::path::Path::new(&wav),
-    ))
-}
-
-/// Load every native model once and decode a short local WAV. The release
-/// workflow runs this on the packed executable; `--check-start` alone never
-/// touches a speech model.
-fn run_selftest(paths: &Paths) -> i32 {
-    use easyscribe_core::{CancelToken, SilentReporter, openasr};
-    use std::sync::Arc;
-
-    let budget = std::env::var("EASYSCRIBE_SELFTEST_BUDGET_SEC")
-        .ok()
-        .and_then(|value| value.parse::<f64>().ok())
-        .filter(|value| *value > 0.0)
-        .unwrap_or(180.0);
-
-    let mut failures: Vec<String> = Vec::new();
-    let mut log = SelftestLog::new(&paths.logs_dir);
-    macro_rules! note {
-        ($($arg:tt)*) => {{
-            log.line(format_args!($($arg)*));
-        }};
-    }
-    note!(
-        "info: {} logical CPU(s), the speech model uses {} thread(s)",
-        std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(0),
-        easyscribe_core::config::num_threads()
-    );
-    for line in paths.validate_models() {
-        failures.push(line);
-    }
-
-    let fixture = match std::env::var_os("EASYSCRIBE_SELFTEST_WAV") {
-        Some(value) => {
-            let path = PathBuf::from(value);
-            if !path.is_file() {
-                note!(
-                    "FAILED: EASYSCRIBE_SELFTEST_WAV is not a file: {}",
-                    path.display()
-                );
-                log.save();
-                return 1;
-            }
-            path
-        }
-        None => {
-            let path = paths.assets_dir.join("selftest_speech.wav");
-            if !path.is_file() {
-                note!(
-                    "FAILED: the selftest speech fixture is missing: {}",
-                    path.display()
-                );
-                log.save();
-                return 1;
-            }
-            path
-        }
-    };
-    let seconds = wav_seconds(&fixture).unwrap_or(0.0);
-    note!(
-        "info: selftest speech: {} ({seconds:.1}s)",
-        fixture.display()
-    );
-    let Some(expected) = expected_transcript(paths) else {
-        note!("FAILED: the selftest golden transcript is missing or unreadable");
-        log.save();
-        return 1;
-    };
-    let wav = fixture;
-
-    let started = std::time::Instant::now();
-    let reporter: Arc<dyn easyscribe_core::Reporter> = Arc::new(SilentReporter);
-    let result = openasr::transcribe_file(paths, &wav, &CancelToken::new(), &reporter)
-        .and_then(|segments| check_transcript(&segments, &expected));
-    report_step(
-        &mut log,
-        &mut failures,
-        "speech model",
-        started,
-        Some(budget),
-        result,
-    );
-
-    let started = std::time::Instant::now();
-    let result = (|| -> easyscribe_core::Result<()> {
-        let (samples, rate) = easyscribe_core::audio::load_wav_float32(&wav)?;
-        let mut padded = vec![0.0_f32; 30 * rate as usize];
-        padded.extend_from_slice(&samples);
-        let pcm: Vec<i16> = padded
-            .iter()
-            .map(|sample| (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16)
-            .collect();
-        let path = paths.temp_dir.join("selftest_silence_then_speech.wav");
-        easyscribe_core::audio::write_mono_i16(&path, rate, &pcm)?;
-        let segments = openasr::transcribe_file(paths, &path, &CancelToken::new(), &reporter);
-        let _ = std::fs::remove_file(&path);
-        check_transcript(&segments?, &expected)
-    })();
-    report_step(
-        &mut log,
-        &mut failures,
-        "speech after 30 s of silence",
-        started,
-        None,
-        result,
-    );
-
-    let started = std::time::Instant::now();
-    let result = check_live_words(paths, &wav);
-    report_step(&mut log, &mut failures, "live words", started, None, result);
-
-    let started = std::time::Instant::now();
-    // SAFETY: the selftest runs before the Rune window and its threads exist.
-    // The child inherits this deadline, so a hung diarization fails the gate
-    // instead of waiting for the CI job timeout.
-    unsafe { std::env::set_var("EASYSCRIBE_DIARIZE_TIMEOUT_SEC", "180") };
-    let result = require_turns(
-        easyscribe_core::diarizer::diarize_in_child(
-            paths,
-            &wav,
-            &CancelToken::new(),
-            Arc::new(SilentReporter),
+        }),
+        poll: Some(|s, _, _| s.poll()),
+        on_key: Some(|s, event, _| s.handle_key(event)),
+        ..AppSpec::without_init(
+            concat!("EasyScribe ", env!("CARGO_PKG_VERSION")),
+            (900.0, initial_height()),
+            |s, _| views::view(s),
         )
-        .map(|(turns, _)| turns),
-    );
-    unsafe { std::env::remove_var("EASYSCRIBE_DIARIZE_TIMEOUT_SEC") };
-    report_step(
-        &mut log,
-        &mut failures,
-        "speaker diarization",
-        started,
-        None,
-        result,
-    );
-
-    // Silence must produce an empty transcript and the clear "No speech
-    // found" log, never a hallucinated "Thank you." and a long decode.
-    let silence = paths.temp_dir.join("selftest_silence.wav");
-    let started = std::time::Instant::now();
-    let result = write_silence(&silence, 5).and_then(|()| {
-        let logs = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let capture: Arc<dyn easyscribe_core::Reporter> =
-            std::sync::Arc::new(CaptureReporter { logs: logs.clone() });
-        let segments = openasr::transcribe_file(paths, &silence, &CancelToken::new(), &capture)?;
-        let found = logs
-            .lock()
-            .map(|lines| lines.iter().any(|line| line.contains("No speech found")))
-            .unwrap_or(false);
-        if !segments.is_empty() {
-            return Err(easyscribe_core::Error::Transcription(format!(
-                "silence produced {} segment(s)",
-                segments.len()
-            )));
-        }
-        if !found {
-            return Err(easyscribe_core::Error::Transcription(
-                "silence did not log \"No speech found\"".into(),
-            ));
-        }
-        Ok(())
-    });
-    let _ = std::fs::remove_file(&silence);
-    report_step(
-        &mut log,
-        &mut failures,
-        "silence produces no speech",
-        started,
-        None,
-        result,
-    );
-
-    if failures.is_empty() {
-        note!("EasyScribe selftest passed");
-    } else {
-        note!("EasyScribe selftest failed:");
-        for failure in &failures {
-            note!("  {failure}");
-        }
     }
-    log.save();
-    if failures.is_empty() { 0 } else { 1 }
-}
-
-/// The selftest writes the same lines to stdout and to `logs/selftest.txt`.
-/// The release exe is a Windows GUI process, so stdout is not visible there;
-/// without the file copy the step timings from a packed run are lost.
-struct SelftestLog {
-    path: PathBuf,
-    lines: Vec<String>,
-}
-
-impl SelftestLog {
-    fn new(logs_dir: &std::path::Path) -> Self {
-        Self {
-            path: logs_dir.join("selftest.txt"),
-            lines: Vec::new(),
-        }
-    }
-
-    fn line(&mut self, args: std::fmt::Arguments<'_>) {
-        let line = args.to_string();
-        println!("{line}");
-        self.lines.push(line);
-    }
-
-    fn save(&self) {
-        let mut text = self.lines.join("\n");
-        text.push('\n');
-        if let Err(error) = std::fs::write(&self.path, text) {
-            log::error!(
-                "Could not write the selftest log to {}: {error}",
-                self.path.display()
-            );
-        }
-    }
-}
-
-struct CaptureReporter {
-    logs: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-}
-
-impl easyscribe_core::Reporter for CaptureReporter {
-    fn log(&self, line: &str) {
-        if let Ok(mut logs) = self.logs.lock() {
-            logs.push(line.to_owned());
-        }
-    }
-}
-
-fn expected_transcript(paths: &Paths) -> Option<String> {
-    std::env::var_os("EASYSCRIBE_SELFTEST_TEXT")
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            let path = paths.assets_dir.join("selftest_speech.txt");
-            path.is_file().then_some(path)
-        })
-        .and_then(|path| std::fs::read_to_string(path).ok())
-}
-
-/// The graphics card and the processor may write a word or a comma
-/// differently, so compare words and allow a few to differ.
-fn check_transcript(
-    segments: &[easyscribe_core::Segment],
-    expected: &str,
-) -> easyscribe_core::Result<()> {
-    const MOST_WRONG: f64 = 0.15;
-    let actual = easyscribe_core::transcript::build_plain_transcript(segments, false);
-    let (want, got) = (words(expected), words(&actual));
-    let wrong = word_errors(&want, &got) as f64 / want.len().max(1) as f64;
-    if wrong > MOST_WRONG {
-        return Err(easyscribe_core::Error::Transcription(format!(
-            "{:.0}% of the words are wrong\n--- expected ---\n{}\n--- actual ---\n{}",
-            wrong * 100.0,
-            expected.trim_end(),
-            actual.trim_end()
-        )));
-    }
-    Ok(())
-}
-
-fn words(text: &str) -> Vec<String> {
-    text.split_whitespace()
-        .map(|word| {
-            word.chars()
-                .filter(|c| c.is_alphanumeric())
-                .collect::<String>()
-                .to_lowercase()
-        })
-        .filter(|word| !word.is_empty())
-        .collect()
-}
-
-/// Words added, left out or changed.
-fn word_errors(want: &[String], got: &[String]) -> usize {
-    let mut row: Vec<usize> = (0..=got.len()).collect();
-    for (i, w) in want.iter().enumerate() {
-        let mut diagonal = row[0];
-        row[0] = i + 1;
-        for (j, g) in got.iter().enumerate() {
-            let changed = diagonal + usize::from(w != g);
-            diagonal = row[j + 1];
-            row[j + 1] = changed.min(row[j] + 1).min(diagonal + 1);
-        }
-    }
-    row[got.len()]
-}
-
-/// The live model must load and hear some words. It reads this clip poorly,
-/// so the words are not compared.
-fn check_live_words(paths: &Paths, wav: &std::path::Path) -> easyscribe_core::Result<()> {
-    use easyscribe_core::live::{self, LiveEvent};
-    let (samples, _) = easyscribe_core::audio::load_wav_float32(wav)?;
-    let queue = std::sync::Arc::new(easyscribe_core::mic::AudioQueue::new(
-        samples.len() / 1600 + 1,
-    ));
-    for chunk in samples.chunks(1600) {
-        queue.push_drop_newest(chunk.to_vec());
-    }
-    let cancel = easyscribe_core::CancelToken::new();
-    cancel.cancel();
-    let (tx, rx) = std::sync::mpsc::channel();
-    let worker = live::start(live::load_models(paths)?, queue, cancel, tx)?;
-    let heard: usize = rx
-        .iter()
-        .map(|event| match event {
-            LiveEvent::Text(text) => words(&text).len(),
-            LiveEvent::Open(_) => 0,
-        })
-        .sum();
-    if worker.join().is_err() || heard < 5 {
-        return Err(easyscribe_core::Error::Transcription(format!(
-            "live words heard only {heard} word(s)"
-        )));
-    }
-    Ok(())
-}
-
-fn require_turns(
-    result: easyscribe_core::Result<Vec<easyscribe_core::Turn>>,
-) -> easyscribe_core::Result<()> {
-    result.and_then(|turns| {
-        if turns.is_empty() {
-            Err(easyscribe_core::Error::Diarization(
-                "no speaker segments were found".into(),
-            ))
-        } else {
-            Ok(())
-        }
-    })
-}
-
-fn report_step(
-    log: &mut SelftestLog,
-    failures: &mut Vec<String>,
-    name: &str,
-    started: std::time::Instant,
-    budget: Option<f64>,
-    result: easyscribe_core::Result<()>,
-) {
-    let seconds = started.elapsed().as_secs_f64();
-    match result {
-        Ok(()) => {
-            log.line(format_args!("ok: {name} ({seconds:.1}s)"));
-            if let Some(budget) = budget
-                && seconds > budget
-            {
-                let message = format!("{name} took {seconds:.1}s, over the {budget:.0}s budget");
-                log.line(format_args!("FAILED: {message}"));
-                failures.push(message);
-            }
-        }
-        Err(error) => {
-            log.line(format_args!("FAILED: {name} ({seconds:.1}s): {error}"));
-            failures.push(format!("{name}: {error}"));
-        }
-    }
-}
-
-fn write_silence(path: &std::path::Path, seconds: u32) -> easyscribe_core::Result<()> {
-    let spec = hound::WavSpec {
-        channels: 1,
-        sample_rate: 16_000,
-        bits_per_sample: 16,
-        sample_format: hound::SampleFormat::Int,
-    };
-    let mut writer = hound::WavWriter::create(path, spec)
-        .map_err(|e| easyscribe_core::Error::Transcription(e.to_string()))?;
-    for _ in 0..seconds * 16_000 {
-        writer
-            .write_sample(0_i16)
-            .map_err(|e| easyscribe_core::Error::Transcription(e.to_string()))?;
-    }
-    writer
-        .finalize()
-        .map_err(|e| easyscribe_core::Error::Transcription(e.to_string()))
-}
-
-fn wav_seconds(path: &std::path::Path) -> Option<f64> {
-    let reader = hound::WavReader::open(path).ok()?;
-    let spec = reader.spec();
-    let frames = reader.duration() as f64;
-    Some(frames / spec.sample_rate as f64)
-}
-
-fn init() -> AppState {
-    let preparing = FIRST_RUN.load(Ordering::Relaxed);
-    let paths = PATHS
-        .get()
-        .cloned()
-        .unwrap_or_else(|| Paths::discover().expect("EasyScribe paths"));
-    AppState::new(Init { paths, preparing })
-}
-
-fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
-    views::view(s)
-}
-
-fn setup(s: &mut AppState, waker: Waker) {
-    s.set_waker(waker);
-    if FIRST_RUN.load(Ordering::Relaxed) {
-        s.begin_prepare();
-    }
-}
-
-fn poll(s: &mut AppState, _now: f64, _tx: &mut Tx) -> bool {
-    s.poll()
-}
-
-fn on_key(s: &mut AppState, event: &rune::KeyEvent, _tx: &mut Tx) -> bool {
-    s.handle_key(event)
 }
 
 /// Temporary files never outlive a session. Interrupted recordings live in `recordings/` and are handled by
@@ -667,7 +261,7 @@ fn on_close(s: &mut AppState, _tx: &mut Tx) {
     if let Some(cancel) = &s.cancel {
         cancel.cancel();
     }
-    easyscribe_core::logger::clean_temp_files(&s.paths.temp_dir);
+    logger::clean_temp_files(&s.paths.temp_dir);
 }
 
 /// The window fits the screen: 820 pt at 1080p, 678 pt
@@ -704,35 +298,5 @@ fn initial_height() -> f32 {
     {
         // Fits a small laptop under a menu bar and a dock.
         720.0
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{SelftestLog, word_errors, words};
-
-    #[test]
-    fn word_errors_counts_added_missing_and_changed_words() {
-        let count = |want: &str, got: &str| word_errors(&words(want), &words(got));
-        assert_eq!(count("Up 15%, overall.", "up 15 overall"), 0);
-        assert_eq!(count("the north was up", "the south was"), 2);
-        assert_eq!(count("", "thank you"), 2);
-        assert_eq!(count("hello there", ""), 2);
-    }
-
-    #[test]
-    fn selftest_log_keeps_step_lines_in_the_file() {
-        let dir = std::env::temp_dir().join(format!("easyscribe-selftest-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut log = SelftestLog::new(&dir);
-        log.line(format_args!("ok: first step (1.2s)"));
-        log.line(format_args!("FAILED: second step"));
-        log.save();
-        let text = std::fs::read_to_string(dir.join("selftest.txt")).unwrap();
-        assert!(text.contains("ok: first step (1.2s)"));
-        assert!(text.contains("FAILED: second step"));
-        assert!(text.ends_with('\n'));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

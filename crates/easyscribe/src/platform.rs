@@ -1,24 +1,26 @@
-//! Small platform services: opening files/folders, WAV playback and Windows
-//! process identity/priority. Each has a portable fallback.
+//! Small platform services: opening files and folders, WAV playback, the Windows
+//! app identity and window icon, and the processor check.
 
 use std::path::Path;
 #[cfg(not(windows))]
 use std::process::Command;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
+
+/// A string as Windows system calls take it: UTF-16 ending in a zero.
+#[cfg(windows)]
+fn wide(text: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    text.as_ref().encode_wide().chain([0]).collect()
+}
 
 pub fn set_app_identity() {
     #[cfg(windows)]
     unsafe {
-        use std::os::windows::ffi::OsStrExt;
-        let id: Vec<u16> = std::ffi::OsStr::new("EasyScribe.App")
-            .encode_wide()
-            .chain(Some(0))
-            .collect();
         #[link(name = "shell32")]
         unsafe extern "system" {
             fn SetCurrentProcessExplicitAppUserModelID(id: *const u16) -> i32;
         }
-        let _ = SetCurrentProcessExplicitAppUserModelID(id.as_ptr());
+        let _ = SetCurrentProcessExplicitAppUserModelID(wide("EasyScribe.App").as_ptr());
     }
 }
 
@@ -55,7 +57,6 @@ pub fn set_window_icon(window: &rune::WindowHandle) {
             fn GetModuleHandleW(name: *const u16) -> *mut std::ffi::c_void;
         }
         const IMAGE_ICON: u32 = 1;
-        const LR_DEFAULTCOLOR: u32 = 0;
         const LR_SHARED: u32 = 0x8000;
         const WM_SETICON: u32 = 0x0080;
         const ICON_SMALL: usize = 0;
@@ -64,30 +65,22 @@ pub fn set_window_icon(window: &rune::WindowHandle) {
         const SM_CYICON: i32 = 12;
         const SM_CXSMICON: i32 = 49;
         const SM_CYSMICON: i32 = 50;
-        unsafe {
-            let module = GetModuleHandleW(std::ptr::null());
-            let icon_id = std::ptr::without_provenance::<u16>(1); // MAKEINTRESOURCEW(1)
-            let big = LoadImageW(
-                module,
-                icon_id,
-                IMAGE_ICON,
-                GetSystemMetrics(SM_CXICON),
-                GetSystemMetrics(SM_CYICON),
-                LR_DEFAULTCOLOR | LR_SHARED,
-            );
-            let small = LoadImageW(
-                module,
-                icon_id,
-                IMAGE_ICON,
-                GetSystemMetrics(SM_CXSMICON),
-                GetSystemMetrics(SM_CYSMICON),
-                LR_DEFAULTCOLOR | LR_SHARED,
-            );
-            if !big.is_null() {
-                SendMessageW(hwnd, WM_SETICON, ICON_BIG, big as isize);
-            }
-            if !small.is_null() {
-                SendMessageW(hwnd, WM_SETICON, ICON_SMALL, small as isize);
+        for (which, width, height) in [
+            (ICON_BIG, SM_CXICON, SM_CYICON),
+            (ICON_SMALL, SM_CXSMICON, SM_CYSMICON),
+        ] {
+            unsafe {
+                let icon = LoadImageW(
+                    GetModuleHandleW(std::ptr::null()),
+                    std::ptr::without_provenance(1), // MAKEINTRESOURCEW(1)
+                    IMAGE_ICON,
+                    GetSystemMetrics(width),
+                    GetSystemMetrics(height),
+                    LR_SHARED,
+                );
+                if !icon.is_null() {
+                    SendMessageW(hwnd, WM_SETICON, which, icon as isize);
+                }
             }
         }
     });
@@ -99,13 +92,6 @@ pub fn set_window_icon(_window: &rune::WindowHandle) {}
 pub fn open_path(path: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {
-        use std::os::windows::ffi::OsStrExt;
-        let wide: Vec<u16> = path
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        let operation: Vec<u16> = "open\0".encode_utf16().collect();
         #[link(name = "shell32")]
         unsafe extern "system" {
             fn ShellExecuteW(
@@ -117,34 +103,24 @@ pub fn open_path(path: &Path) -> Result<(), String> {
                 show: i32,
             ) -> *mut std::ffi::c_void;
         }
+        let (verb, file) = (wide("open"), wide(path));
+        let (window, none) = (std::ptr::null_mut(), std::ptr::null());
         // ShellExecuteW returns a value greater than 32 on success.
-        let result = unsafe {
-            ShellExecuteW(
-                std::ptr::null_mut(),
-                operation.as_ptr(),
-                wide.as_ptr(),
-                std::ptr::null(),
-                std::ptr::null(),
-                1,
-            )
-        } as isize;
-        if result > 32 {
+        let result = unsafe { ShellExecuteW(window, verb.as_ptr(), file.as_ptr(), none, none, 1) };
+        if result as isize > 32 {
             Ok(())
         } else {
             Err(format!("Could not open {}", path.display()))
         }
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(not(windows))]
     {
-        Command::new("open")
-            .arg(path)
-            .spawn()
-            .map(|_| ())
-            .map_err(|e| e.to_string())
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        Command::new("xdg-open")
+        let opener = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        Command::new(opener)
             .arg(path)
             .spawn()
             .map(|_| ())
@@ -155,7 +131,7 @@ pub fn open_path(path: &Path) -> Result<(), String> {
 /// The sample currently playing in the naming panel. Holding `Arc<Player>`
 /// lets the panel stop it when it closes; the playback thread owns the device
 /// sink and exits after `sleep_until_end`.
-static SAMPLE_PLAYER: OnceLock<Mutex<Option<Arc<rodio::Player>>>> = OnceLock::new();
+static SAMPLE_PLAYER: Mutex<Option<Arc<rodio::Player>>> = Mutex::new(None);
 
 pub fn play_wav(path: &Path) {
     stop_playback();
@@ -167,8 +143,7 @@ pub fn play_wav(path: &Path) {
                 return;
             };
             let player = Arc::new(rodio::Player::connect_new(stream.mixer()));
-            let slot = SAMPLE_PLAYER.get_or_init(|| Mutex::new(None));
-            if let Ok(mut current) = slot.lock() {
+            if let Ok(mut current) = SAMPLE_PLAYER.lock() {
                 *current = Some(player.clone());
             }
             let Ok(file) = std::fs::File::open(&path) else {
@@ -179,7 +154,7 @@ pub fn play_wav(path: &Path) {
             };
             player.append(decoder);
             player.sleep_until_end();
-            if let Ok(mut current) = slot.lock()
+            if let Ok(mut current) = SAMPLE_PLAYER.lock()
                 && current
                     .as_ref()
                     .is_some_and(|playing| Arc::ptr_eq(playing, &player))
@@ -192,8 +167,7 @@ pub fn play_wav(path: &Path) {
 /// Stop the speaker sample, if one is playing. Called when the naming panel
 /// closes so a clip never outlives the names it belongs to.
 pub fn stop_playback() {
-    if let Some(slot) = SAMPLE_PLAYER.get()
-        && let Ok(mut current) = slot.lock()
+    if let Ok(mut current) = SAMPLE_PLAYER.lock()
         && let Some(player) = current.take()
     {
         player.stop();
@@ -214,14 +188,12 @@ pub fn processor_problem() -> Option<String> {
         .into_iter()
         .filter_map(|(name, present)| (!present).then_some(name))
         .collect();
-        if missing.is_empty() {
-            None
-        } else {
-            Some(format!(
+        (!missing.is_empty()).then(|| {
+            format!(
                 "This computer's processor is missing features EasyScribe needs ({}). Please use a newer computer or a CPU-only build of EasyScribe.",
                 missing.join(", ")
-            ))
-        }
+            )
+        })
     }
     #[cfg(not(target_arch = "x86_64"))]
     {

@@ -13,11 +13,6 @@ use easyscribe_core::{Paths, logger, payload};
 
 use crate::{app, platform};
 
-/// True when the command line asks for the agent server.
-pub fn requested() -> bool {
-    std::env::args_os().skip(1).any(|arg| arg == "--mcp")
-}
-
 /// Run the server until the agent disconnects. Returns the exit code.
 pub fn run() -> i32 {
     // Never mirror the log to stdout: stdout carries only MCP messages.

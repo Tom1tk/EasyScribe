@@ -99,14 +99,6 @@ impl AppState {
             payload::last_prepare_seconds()
         );
         recover_before_ui(&paths);
-        if let Some(message) = startup_error(&paths) {
-            dialogs::error("EasyScribe cannot start", &message);
-            std::process::exit(1);
-        }
-        if let Some(problem) = crate::platform::processor_problem() {
-            dialogs::error("EasyScribe cannot start", &problem);
-            std::process::exit(1);
-        }
 
         self.paths = paths;
         self.settings = Settings::load(self.paths.settings_file.clone());
