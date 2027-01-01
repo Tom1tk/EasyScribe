@@ -85,8 +85,13 @@ pub fn warm_up(paths: Paths) {
         let result = WorkDir::new(&paths).and_then(|work| {
             command(&paths, &work.0)
                 .arg("doctor")
-                .status()
+                .spawn()
                 .map_err(could_not_start)
+                .and_then(|child| {
+                    wait(child, &CancelToken::new(), || {
+                        started.elapsed() > GRAPHICS_STALL
+                    })
+                })
         });
         WARMING_UP.store(false, Ordering::Relaxed);
         let seconds = started.elapsed().as_secs_f64();
