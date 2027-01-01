@@ -123,7 +123,7 @@ pub fn write_mono_i16(path: &Path, sample_rate: u32, samples: &[i16]) -> Result<
 /// Linear resampling for devices that cannot open at 16 kHz. The reference app
 /// asks PortAudio for 16 kHz and lets the host convert; this is the portable
 /// fallback and is only used when the device rejects 16 kHz.
-pub struct LinearResampler {
+struct LinearResampler {
     ratio: f64,
     position: f64,
     previous: f32,

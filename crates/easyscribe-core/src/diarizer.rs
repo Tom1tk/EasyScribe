@@ -17,9 +17,9 @@ use crate::{Error, Paths, Reporter, Result};
 
 // Re-fit these only from a real-PC run of a fixed 10+ minute file, not from
 // the 23 s CI fixture.
-pub const SEC_PER_AUDIO_SEC: f64 = 0.045;
-pub const SEC_PER_SPEECH_SEC: f64 = 0.165;
-pub const START_SECONDS: f64 = 3.0;
+const SEC_PER_AUDIO_SEC: f64 = 0.045;
+const SEC_PER_SPEECH_SEC: f64 = 0.165;
+const START_SECONDS: f64 = 3.0;
 
 /// Rough time to find the speakers, adjusted by this PC's measured speed.
 pub fn estimate_seconds(paths: &Paths, audio_sec: f64, speech_sec: Option<f64>) -> f64 {

@@ -34,9 +34,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Create the folder sherpa-rs-sys copies its DLLs into
         shell: bash
         run: mkdir -p target/debug/deps
       - name: Check the Windows app
-        run: cargo check --workspace
+        run: cargo clippy --workspace --all-targets --features easyscribe/snap -- -D warnings

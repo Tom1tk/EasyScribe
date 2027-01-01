@@ -10,7 +10,7 @@
 
 /// Opt-out signals honoured by common libraries. None ship with EasyScribe;
 /// this is defence in depth and keeps any future dependency from phoning home.
-pub const OFFLINE_ENV: &[(&str, &str)] = &[
+const OFFLINE_ENV: &[(&str, &str)] = &[
     ("DO_NOT_TRACK", "1"),
     ("HF_HUB_OFFLINE", "1"),
     ("HF_HUB_DISABLE_TELEMETRY", "1"),

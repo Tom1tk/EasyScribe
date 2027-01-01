@@ -21,9 +21,9 @@ use sha2::{Digest, Sha256};
 
 use crate::{Error, Result};
 
-pub const FOOTER_MAGIC: &[u8; 8] = b"ESCFTR01";
-pub const TRAILER_MAGIC: &[u8; 8] = b"ESCEOF01";
-pub const FOOTER_SIZE: usize = 128;
+const FOOTER_MAGIC: &[u8; 8] = b"ESCFTR01";
+const TRAILER_MAGIC: &[u8; 8] = b"ESCEOF01";
+const FOOTER_SIZE: usize = 128;
 pub const CONTAINER_VERSION: u16 = 1;
 pub const RUNTIME_MARKER: &str = ".complete";
 

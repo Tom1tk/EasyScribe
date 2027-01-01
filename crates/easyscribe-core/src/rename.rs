@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::outputs::file_name;
 
-pub const MAX_NAME: usize = 120;
+const MAX_NAME: usize = 120;
 
 /// `""` if `name` can be a Windows file name, else what is wrong with it.
 pub fn check_name(name: &str) -> &'static str {

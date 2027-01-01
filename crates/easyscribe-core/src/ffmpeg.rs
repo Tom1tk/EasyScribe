@@ -166,7 +166,7 @@ fn last_chars(text: &str, count: usize) -> &str {
 }
 
 /// Temporary audio is private, so a file that stays behind is worth a warning.
-pub fn remove_temp(path: &Path) {
+fn remove_temp(path: &Path) {
     match std::fs::remove_file(path) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
             log::warn!("Could not remove a temporary file: {error}");
