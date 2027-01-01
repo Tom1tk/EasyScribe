@@ -293,6 +293,23 @@ fn speaker_names_close_the_log() {
 }
 
 #[test]
+fn a_question_for_names_after_stop_is_dropped() {
+    let mut state = running_job(&["a.wav"]);
+    let stop = CancelToken::new();
+    stop.cancel();
+    state.cancel = Some(stop);
+    let preview = SpeakerPreview {
+        speaker_map: HashMap::new(),
+        clips: HashMap::new(),
+        shares: HashMap::new(),
+    };
+    let (reply, answer) = std::sync::mpsc::sync_channel(1);
+    state.apply(Event::AskNames(preview, reply));
+    assert!(state.naming.is_none());
+    assert!(answer.recv().is_err());
+}
+
+#[test]
 fn live_words_never_reach_the_log() {
     let mut state = test_state();
     state.apply(Event::Live(LiveEvent::Text("secret words".into())));
@@ -357,7 +374,7 @@ fn the_speech_device_is_saved_and_the_cards_arrive() {
 #[test]
 fn log_lines_start_with_the_time() {
     let (tx, rx) = mpsc::channel();
-    let reporter = UiReporter { tx, waker: None };
+    let reporter = Outbox::new(tx, None);
     for line in ["[Done] Saved", "", "───"] {
         reporter.log(line);
     }

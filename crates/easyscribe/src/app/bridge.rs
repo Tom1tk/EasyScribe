@@ -1,36 +1,40 @@
 //! How the workers talk to the window.
 
 use std::sync::mpsc;
-use std::time::Duration;
 
 use easyscribe_core::diarizer::{SpeakerNaming, SpeakerPreview};
 use easyscribe_core::{Error, Reporter};
 
 use super::*;
 
-/// Reports worker progress back to the UI thread.
-pub struct UiReporter {
-    pub tx: Sender<Event>,
-    pub waker: Option<Waker>,
+/// A worker's way to the window: every event wakes it.
+#[derive(Clone)]
+pub struct Outbox {
+    tx: Sender<Event>,
+    waker: Option<Waker>,
 }
 
-impl UiReporter {
-    fn wake(&self) {
+impl Outbox {
+    pub fn new(tx: Sender<Event>, waker: Option<Waker>) -> Self {
+        Self { tx, waker }
+    }
+
+    pub fn send(&self, event: Event) {
+        // This fails only when the window has closed: nobody is left to tell.
+        let _ = self.tx.send(event);
         if let Some(waker) = &self.waker {
             waker();
         }
     }
 }
 
-impl Reporter for UiReporter {
+impl Reporter for Outbox {
     fn status(&self, status: Status) {
-        let _ = self.tx.send(Event::Status(status));
-        self.wake();
+        self.send(Event::Status(status));
     }
 
     fn progress(&self, fraction: f64) {
-        let _ = self.tx.send(Event::Progress(fraction));
-        self.wake();
+        self.send(Event::Progress(fraction));
     }
 
     fn log(&self, line: &str) {
@@ -40,46 +44,23 @@ impl Reporter for UiReporter {
         } else {
             format!("{}  {line}", chrono::Local::now().format("%H:%M:%S"))
         };
-        let _ = self.tx.send(Event::Log(line));
-        self.wake();
+        self.send(Event::Log(line));
     }
 }
 
 /// The worker-side half of the embedded naming panel.
-pub struct UiNaming {
-    pub tx: Sender<Event>,
-    pub waker: Option<Waker>,
-    pub cancel: CancelToken,
-}
-
-impl SpeakerNaming for UiNaming {
+impl SpeakerNaming for Outbox {
     fn ask(&self, preview: &mut SpeakerPreview) -> easyscribe_core::Result<()> {
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-        if self
-            .tx
-            .send(Event::AskNames(preview.clone(), reply_tx))
-            .is_err()
-        {
-            return Err(Error::Cancelled);
-        }
-        if let Some(waker) = &self.waker {
-            waker();
-        }
-        loop {
-            match reply_rx.recv_timeout(Duration::from_millis(200)) {
-                Ok(NamingReply::Save(map)) => {
-                    preview.speaker_map = map;
-                    return Ok(());
-                }
-                Ok(NamingReply::Skip) => return Ok(()),
-                Ok(NamingReply::Cancel) => return Err(Error::Cancelled),
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if self.cancel.is_cancelled() {
-                        return Err(Error::Cancelled);
-                    }
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(Error::Cancelled),
+        self.send(Event::AskNames(preview.clone(), reply_tx));
+        // The window answers, or drops `reply_tx` when it will not.
+        match reply_rx.recv() {
+            Ok(NamingReply::Save(map)) => {
+                preview.speaker_map = map;
+                Ok(())
             }
+            Ok(NamingReply::Skip) => Ok(()),
+            Ok(NamingReply::Cancel) | Err(_) => Err(Error::Cancelled),
         }
     }
 }

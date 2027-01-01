@@ -1,10 +1,9 @@
 //! Recording, live words and finding the speakers in a recording.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 use std::sync::mpsc::SyncSender;
 
-use easyscribe_core::diarizer::{SpeakerNaming, SpeakerPreview};
+use easyscribe_core::diarizer::SpeakerPreview;
 use easyscribe_core::{PauseToken, mic, outputs};
 use rune::TextEdit;
 
@@ -125,13 +124,7 @@ impl AppState {
             dest_dir: self.effective_recordings_dir(),
             pause,
         };
-        workers::spawn_recording(
-            self.paths.clone(),
-            request,
-            stop,
-            self.tx.clone(),
-            self.waker.clone(),
-        );
+        workers::spawn_recording(self.paths.clone(), request, stop, self.outbox());
         self.wake();
     }
 
@@ -164,24 +157,13 @@ impl AppState {
             UiState::Running,
             Status::IdentifyingSpeakers,
         );
-        let naming: Option<Arc<dyn SpeakerNaming>> = if self.diarization_available {
-            Some(Arc::new(UiNaming {
-                tx: self.tx.clone(),
-                waker: self.waker.clone(),
-                cancel: cancel.clone(),
-            }))
-        } else {
-            None
-        };
         workers::spawn_find_speakers(
             self.paths.clone(),
             audio,
             self.last_segments.clone(),
             output,
             cancel,
-            self.tx.clone(),
-            self.waker.clone(),
-            naming,
+            self.outbox(),
         );
         self.wake();
     }

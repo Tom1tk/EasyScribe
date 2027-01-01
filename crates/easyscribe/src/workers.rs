@@ -4,18 +4,15 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
-use easyscribe_core::diarizer::SpeakerNaming;
 use easyscribe_core::live::{self, LiveEvent};
 use easyscribe_core::mic::MicRecorder;
 use easyscribe_core::{
     CancelToken, Error, Paths, PauseToken, Reporter, Segment, ffmpeg, outputs, transcriber,
 };
-use rune::Waker;
 
-use crate::app::{Event, FileState, RecordMode, UiReporter};
+use crate::app::{Event, FileState, Outbox, RecordMode};
 
 /// Where the system lets people turn the microphone on for apps.
 const MIC_PERMISSION: &str = if cfg!(windows) {
@@ -74,20 +71,9 @@ pub struct FindDone {
     pub took: f64,
 }
 
-fn reporter(tx: Sender<Event>, waker: Option<Waker>) -> Arc<dyn Reporter> {
-    Arc::new(UiReporter { tx, waker })
-}
-
-pub fn spawn_batch(
-    paths: Paths,
-    request: BatchRequest,
-    cancel: CancelToken,
-    tx: Sender<Event>,
-    waker: Option<Waker>,
-) {
-    let reporter = reporter(tx.clone(), waker.clone());
-    let error_tx = tx.clone();
-    let error_waker = waker.clone();
+pub fn spawn_batch(paths: Paths, request: BatchRequest, cancel: CancelToken, outbox: Outbox) {
+    let reporter: Arc<dyn Reporter> = Arc::new(outbox.clone());
+    let error_outbox = outbox.clone();
     let error_files = request.files.clone();
     let spawn = std::thread::Builder::new()
         .name("TranscriptionWorker".into())
@@ -108,7 +94,7 @@ pub fn spawn_batch(
                     cancelled = true;
                     break;
                 }
-                let _ = tx.send(Event::FileState(input.clone(), FileState::Working));
+                outbox.send(Event::FileState(input.clone(), FileState::Working));
                 reporter.log("");
                 reporter.log(&"─".repeat(50));
                 reporter.log(&format!(
@@ -124,13 +110,13 @@ pub fn spawn_batch(
                     Ok(temp) => temp,
                     Err(Error::Cancelled) => {
                         reporter.log("[Cancelled] Operation stopped by user");
-                        let _ = tx.send(Event::FileState(input.clone(), FileState::Stopped));
+                        outbox.send(Event::FileState(input.clone(), FileState::Stopped));
                         cancelled = true;
                         break;
                     }
                     Err(error @ (Error::FfmpegNotFound(_) | Error::ModelNotFound(_))) => {
                         reporter.log(&format!("[Fatal] {error}"));
-                        let _ = tx.send(Event::FileState(input.clone(), FileState::Failed));
+                        outbox.send(Event::FileState(input.clone(), FileState::Failed));
                         failed.push(input.clone());
                         fatal = Some(error.to_string());
                         break;
@@ -140,7 +126,7 @@ pub fn spawn_batch(
                             "[Error] {}: {error}",
                             input.file_name().and_then(|n| n.to_str()).unwrap_or("?")
                         ));
-                        let _ = tx.send(Event::FileState(input.clone(), FileState::Failed));
+                        outbox.send(Event::FileState(input.clone(), FileState::Failed));
                         failed.push(input.clone());
                         continue;
                     }
@@ -159,13 +145,8 @@ pub fn spawn_batch(
                     add_timestamps: request.timestamps,
                     diarize: request.diarize,
                 };
-                let naming = crate::app::UiNaming {
-                    tx: tx.clone(),
-                    waker: waker.clone(),
-                    cancel: cancel.clone(),
-                };
                 let result =
-                    transcriber::transcribe(&paths, &transcribe, &cancel, &reporter, Some(&naming));
+                    transcriber::transcribe(&paths, &transcribe, &cancel, &reporter, Some(&outbox));
                 let _ = std::fs::remove_file(&temp);
                 match result {
                     Ok(segments) => {
@@ -173,20 +154,20 @@ pub fn spawn_batch(
                         if request.best_quality {
                             recording_segments = Some(segments);
                         }
-                        let _ = tx.send(Event::FileSaved {
+                        outbox.send(Event::FileSaved {
                             input: input.clone(),
                             output,
                         });
                     }
                     Err(Error::Cancelled) => {
                         reporter.log("[Cancelled] Operation stopped by user");
-                        let _ = tx.send(Event::FileState(input.clone(), FileState::Stopped));
+                        outbox.send(Event::FileState(input.clone(), FileState::Stopped));
                         cancelled = true;
                         break;
                     }
                     Err(error @ (Error::FfmpegNotFound(_) | Error::ModelNotFound(_))) => {
                         reporter.log(&format!("[Fatal] {error}"));
-                        let _ = tx.send(Event::FileState(input.clone(), FileState::Failed));
+                        outbox.send(Event::FileState(input.clone(), FileState::Failed));
                         failed.push(input.clone());
                         fatal = Some(error.to_string());
                         break;
@@ -200,7 +181,7 @@ pub fn spawn_batch(
                             "[Error] {}: {error}",
                             input.file_name().and_then(|n| n.to_str()).unwrap_or("?")
                         ));
-                        let _ = tx.send(Event::FileState(input.clone(), FileState::Failed));
+                        outbox.send(Event::FileState(input.clone(), FileState::Failed));
                         failed.push(input.clone());
                     }
                     Err(error) => {
@@ -208,7 +189,7 @@ pub fn spawn_batch(
                             "[Unexpected Error] {}: {error}",
                             input.file_name().and_then(|n| n.to_str()).unwrap_or("?")
                         ));
-                        let _ = tx.send(Event::FileState(input.clone(), FileState::Failed));
+                        outbox.send(Event::FileState(input.clone(), FileState::Failed));
                         failed.push(input.clone());
                     }
                 }
@@ -220,44 +201,28 @@ pub fn spawn_batch(
                     failed.len()
                 ));
             }
-            if let Some(waker) = &waker {
-                waker();
-            }
-            let _ = tx.send(Event::BatchDone(BatchDone {
+            outbox.send(Event::BatchDone(BatchDone {
                 saved,
                 failed,
                 cancelled,
                 fatal,
                 recording_segments,
             }));
-            if let Some(waker) = waker {
-                waker();
-            }
         });
     if let Err(error) = spawn {
-        let _ = error_tx.send(Event::BatchDone(BatchDone {
+        error_outbox.send(Event::BatchDone(BatchDone {
             saved: Vec::new(),
             failed: error_files,
             cancelled: false,
             fatal: Some(format!("Could not start transcription: {error}")),
             recording_segments: None,
         }));
-        if let Some(waker) = error_waker {
-            waker();
-        }
     }
 }
 
-pub fn spawn_recording(
-    paths: Paths,
-    request: RecordRequest,
-    stop: CancelToken,
-    tx: Sender<Event>,
-    waker: Option<Waker>,
-) {
-    let reporter = reporter(tx.clone(), waker.clone());
-    let error_tx = tx.clone();
-    let error_waker = waker.clone();
+pub fn spawn_recording(paths: Paths, request: RecordRequest, stop: CancelToken, outbox: Outbox) {
+    let reporter: Arc<dyn Reporter> = Arc::new(outbox.clone());
+    let error_outbox = outbox.clone();
     let spawn = std::thread::Builder::new()
         .name("RecordingWorker".into())
         .spawn(move || {
@@ -270,8 +235,7 @@ pub fn spawn_recording(
                     Ok(models) => live_models = Some(models),
                     Err(error) => {
                         finish_error(
-                            &tx,
-                            &waker,
+                            &outbox,
                             format!(
                                 "A program file is missing or damaged. Please download EasyScribe again.\n{error}"
                             ),
@@ -287,7 +251,7 @@ pub fn spawn_recording(
             // for a session that is already cancelled, and do not turn that
             // into a "recording was not saved" error.
             if stop.is_cancelled() {
-                let _ = tx.send(Event::RecordDone(RecordDone {
+                outbox.send(Event::RecordDone(RecordDone {
                     audio: None,
                     transcript: None,
                     error: None,
@@ -295,9 +259,6 @@ pub fn spawn_recording(
                     model_error: false,
                     cancelled: true,
                 }));
-                if let Some(waker) = waker {
-                    waker();
-                }
                 return;
             }
 
@@ -308,8 +269,7 @@ pub fn spawn_recording(
                 request.pause.clone(),
             ) {
                 finish_error(
-                    &tx,
-                    &waker,
+                    &outbox,
                     format!(
                         "Could not record: {error}\nCheck that a microphone is connected, and that {}.",
                         MIC_PERMISSION
@@ -319,7 +279,7 @@ pub fn spawn_recording(
                 );
                 return;
             }
-            let _ = tx.send(Event::RecordStarted);
+            outbox.send(Event::RecordStarted);
             reporter.status(easyscribe_core::Status::Recording);
             reporter.log(if live_mode {
                 "[Record] Starting live recording…"
@@ -346,7 +306,7 @@ pub fn spawn_recording(
                 if let LiveEvent::Text(text) = &event {
                     lines.push(text.clone());
                 }
-                let _ = tx.send(Event::Live(event));
+                outbox.send(Event::Live(event));
             };
             let mut overflowed = false;
 
@@ -358,20 +318,17 @@ pub fn spawn_recording(
                     }
                     if queue.dropped() && !overflowed {
                         overflowed = true;
-                        let _ = tx.send(Event::LiveOverflow);
+                        outbox.send(Event::LiveOverflow);
                     }
                 }
                 if last_level.elapsed() >= Duration::from_millis(100) {
                     last_level = Instant::now();
-                    let _ = tx.send(Event::RecordTick {
+                    outbox.send(Event::RecordTick {
                         // The sample count excludes paused time, so the timer
                         // freezes on Pause and matches the WAV duration.
                         seconds: recorder.recorded_seconds(),
                         level: recorder.get_level(),
                     });
-                    if let Some(waker) = &waker {
-                        waker();
-                    }
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
@@ -402,7 +359,7 @@ pub fn spawn_recording(
                 // 00:00). `stop` removed the empty pair; this is a cancel, not
                 // a save failure.
                 Ok(None) => {
-                    let _ = tx.send(Event::RecordDone(RecordDone {
+                    outbox.send(Event::RecordDone(RecordDone {
                         audio: None,
                         transcript: None,
                         error: None,
@@ -410,15 +367,11 @@ pub fn spawn_recording(
                         model_error: false,
                         cancelled: true,
                     }));
-                    if let Some(waker) = waker {
-                        waker();
-                    }
                     return;
                 }
                 Err(error) => {
                     finish_error(
-                        &tx,
-                        &waker,
+                        &outbox,
                         format!("Could not save the recording: {error}"),
                         false,
                         false,
@@ -466,13 +419,10 @@ pub fn spawn_recording(
                 model_error: false,
                 cancelled: false,
             };
-            let _ = tx.send(Event::RecordDone(done));
-            if let Some(waker) = waker {
-                waker();
-            }
+            outbox.send(Event::RecordDone(done));
         });
     if let Err(error) = spawn {
-        let _ = error_tx.send(Event::RecordDone(RecordDone {
+        error_outbox.send(Event::RecordDone(RecordDone {
             audio: None,
             transcript: None,
             error: Some(format!("Could not start recording: {error}")),
@@ -480,20 +430,11 @@ pub fn spawn_recording(
             model_error: false,
             cancelled: false,
         }));
-        if let Some(waker) = error_waker {
-            waker();
-        }
     }
 }
 
-fn finish_error(
-    tx: &Sender<Event>,
-    waker: &Option<Waker>,
-    error: String,
-    mic_error: bool,
-    model_error: bool,
-) {
-    let _ = tx.send(Event::RecordDone(RecordDone {
+fn finish_error(outbox: &Outbox, error: String, mic_error: bool, model_error: bool) {
+    outbox.send(Event::RecordDone(RecordDone {
         audio: None,
         transcript: None,
         error: Some(error),
@@ -501,25 +442,18 @@ fn finish_error(
         model_error,
         cancelled: false,
     }));
-    if let Some(waker) = waker {
-        waker();
-    }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn spawn_find_speakers(
     paths: Paths,
     audio: PathBuf,
     segments: Vec<Segment>,
     output: PathBuf,
     cancel: CancelToken,
-    tx: Sender<Event>,
-    waker: Option<Waker>,
-    naming: Option<Arc<dyn SpeakerNaming>>,
+    outbox: Outbox,
 ) {
-    let reporter = reporter(tx.clone(), waker.clone());
-    let error_tx = tx.clone();
-    let error_waker = waker.clone();
+    let reporter: Arc<dyn Reporter> = Arc::new(outbox.clone());
+    let error_outbox = outbox.clone();
     let spawn = std::thread::Builder::new()
         .name("SpeakersWorker".into())
         .spawn(move || {
@@ -531,7 +465,7 @@ pub fn spawn_find_speakers(
                 &output,
                 &cancel,
                 &reporter,
-                naming.as_deref(),
+                Some(&outbox),
             );
             let took = started.elapsed().as_secs_f64();
             let done = match result {
@@ -560,20 +494,14 @@ pub fn spawn_find_speakers(
                     }
                 }
             };
-            let _ = tx.send(Event::FindDone(done));
-            if let Some(waker) = waker {
-                waker();
-            }
+            outbox.send(Event::FindDone(done));
         });
     if let Err(error) = spawn {
-        let _ = error_tx.send(Event::FindDone(FindDone {
+        error_outbox.send(Event::FindDone(FindDone {
             output: None,
             cancelled: false,
             error: Some(format!("Could not start finding speakers: {error}")),
             took: 0.0,
         }));
-        if let Some(waker) = error_waker {
-            waker();
-        }
     }
 }

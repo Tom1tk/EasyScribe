@@ -29,7 +29,7 @@ use rune::{TextEdit, Waker};
 use crate::theme::Theme;
 use crate::{dialogs, workers};
 
-pub use bridge::{UiNaming, UiReporter};
+pub use bridge::Outbox;
 pub use results::NOT_READABLE;
 pub use settings::spawn_agent_copy;
 pub use startup::{recover_before_ui, startup, startup_error};
@@ -455,6 +455,10 @@ impl AppState {
         self.waker = Some(waker);
     }
 
+    fn outbox(&self) -> Outbox {
+        Outbox::new(self.tx.clone(), self.waker.clone())
+    }
+
     pub fn idle(&self) -> bool {
         self.ui == UiState::Idle
     }
@@ -565,6 +569,8 @@ impl AppState {
             Event::LiveOverflow => {
                 self.push_log("[Warning] transcription falling behind. Some audio was skipped in the live view; the full recording is still saved".into());
             }
+            // Stop came first: dropping `reply` tells the worker.
+            Event::AskNames(_, reply) if self.stopping() => drop(reply),
             Event::AskNames(preview, reply) => self.show_naming(preview, reply),
             Event::FindDone(done) => self.finish_find(done),
             Event::Cards(cards) => self.cards = Some(cards),
