@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::{CacheLock, RUNTIME_MARKER, runtime_root};
+use super::{CacheLock, Marker, RUNTIME_MARKER, is_runtime, runtime_root};
 
 /// Clean stale staging folders and old runtimes on a background thread. Not
 /// before the window: deleting an old runtime takes a while.
@@ -26,10 +26,17 @@ pub fn spawn_cleanup(data_dir: PathBuf, active_runtime: PathBuf) {
         });
 }
 
-fn runtime_created(path: &Path) -> Option<u64> {
-    let text = std::fs::read_to_string(path.join(RUNTIME_MARKER)).ok()?;
-    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
-    value.get("created")?.as_u64()
+/// Whether `a` was unpacked before `b`. The marker's own date decides when
+/// either one does not say.
+fn is_older(a: &Path, b: &Path) -> bool {
+    let created = |runtime| Marker::read(runtime).and_then(|marker| marker.created);
+    if let (Some(a), Some(b)) = (created(a), created(b)) {
+        return a < b;
+    }
+    let modified = |runtime: &Path| {
+        std::fs::metadata(runtime.join(RUNTIME_MARKER)).and_then(|marker| marker.modified())
+    };
+    matches!((modified(a), modified(b)), (Ok(a), Ok(b)) if a < b)
 }
 
 /// Remove extracted runtimes from earlier versions after a successful launch
@@ -38,46 +45,20 @@ fn runtime_created(path: &Path) -> Option<u64> {
 /// runtime newer than the one we are running: an older exe must not delete a
 /// cache created by an update.
 pub(super) fn cleanup_old_runtimes(runtime_root: &Path, keep: &Path) {
-    let keep_marker = keep.join(RUNTIME_MARKER);
-    let Ok(keep_time) = std::fs::metadata(&keep_marker).and_then(|m| m.modified()) else {
-        return;
-    };
-    let keep_created = runtime_created(keep);
-    let Ok(entries) = std::fs::read_dir(runtime_root) else {
-        return;
-    };
-    for entry in entries.flatten() {
+    for entry in std::fs::read_dir(runtime_root)
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
         let path = entry.path();
-        if path == keep || !path.is_dir() {
-            continue;
-        }
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        if !name.starts_with("v1-") {
-            continue;
-        }
-        let marker = path.join(RUNTIME_MARKER);
-        if !marker.is_file() {
-            continue;
-        }
-        let older = match (keep_created, runtime_created(&path)) {
-            (Some(keep_created), Some(other_created)) => other_created < keep_created,
-            _ => {
-                let Ok(other_time) = std::fs::metadata(&marker).and_then(|m| m.modified()) else {
-                    continue;
-                };
-                other_time < keep_time
-            }
-        };
-        if !older {
+        if path == keep || !is_runtime(&path) || !is_older(&path, keep) {
             continue;
         }
         // Rename first so a partial removal cannot leave a cache that looks
         // complete but is missing files. A failed rename is retried next launch.
         let quarantine = runtime_root.join(format!(
             "{}.tmp-delete-{}",
-            name,
+            entry.file_name().to_string_lossy(),
             uuid::Uuid::new_v4().simple()
         ));
         if std::fs::rename(&path, &quarantine).is_err() {
@@ -93,14 +74,13 @@ pub(super) fn cleanup_old_runtimes(runtime_root: &Path, keep: &Path) {
 /// The caller holds the extraction lock, so every existing `.tmp-` folder is
 /// stale. They never contain a complete runtime, so deleting them is safe.
 pub(super) fn cleanup_stale_staging(runtime_root: &Path) {
-    let Ok(entries) = std::fs::read_dir(runtime_root) else {
-        return;
-    };
-    for entry in entries.flatten() {
+    for entry in std::fs::read_dir(runtime_root)
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
         let path = entry.path();
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
+        let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with("v1-") && name.contains(".tmp-") && path.is_dir() {
             // A cached launch has no extraction lock; only remove a staging
             // folder that is old enough not to belong to a live extraction.

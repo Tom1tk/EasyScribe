@@ -154,7 +154,7 @@ fn streaming_extract_hashes_the_whole_payload_in_one_pass() {
     std::fs::create_dir_all(&dest).unwrap();
     let mut reader = HashingReader::new(std::io::Cursor::new(container.as_slice()));
     let mut stages = Vec::new();
-    extract_zip_with_progress(
+    extract_zip(
         &mut reader,
         container.len() as u64,
         &dest,
@@ -182,7 +182,7 @@ fn streaming_extract_hashes_the_whole_payload_in_one_pass() {
     let mut reader = HashingReader::new(std::io::Cursor::new(corrupt.as_slice()));
     // A flipped byte either fails the zip reader or produces a hash that
     // does not match the footer. Both are handled by the caller.
-    let _ = extract_zip_with_progress(
+    let _ = extract_zip(
         &mut reader,
         corrupt.len() as u64,
         &dest,
@@ -224,7 +224,7 @@ pub(crate) fn pack_and_unpack(
     let footer = pack(&binary, payload, &exe, version, version, update)?;
     std::fs::create_dir_all(runtime_root).unwrap();
     let runtime = runtime_root.join(footer.cache_key());
-    extract_to_with_progress(&exe, &footer, runtime_root, &runtime, &mut |_, _| {})?;
+    extract_to(&exe, &footer, runtime_root, &runtime, &mut |_, _| {})?;
     Ok((footer, runtime))
 }
 
@@ -273,6 +273,42 @@ fn update_reuses_the_downloaded_files_of_an_earlier_runtime() {
     let (footer, runtime) =
         pack_and_unpack(dir.path(), &runtime_root, &newer, "4.0.5", true).unwrap();
     assert!(cache_complete(&runtime, &footer));
+}
+
+/// An update must go on finding files in the runtimes that earlier releases
+/// left behind, so this is their `manifest.json` and not one written here.
+#[test]
+fn reads_the_manifest_of_an_earlier_release() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("v1-00000000000000000000000000000000");
+    std::fs::create_dir_all(&runtime).unwrap();
+    std::fs::write(runtime.join(RUNTIME_MARKER), "{}").unwrap();
+    std::fs::write(
+        runtime.join("manifest.json"),
+        r#"{
+  "schema": 1,
+  "app": "EasyScribe",
+  "app_version": "5.0.0",
+  "payload_format": 1,
+  "target": "windows-x86_64",
+  "built_utc": "2026-12-30T10:00:00.000000000+00:00",
+  "build_id": "0123456789ab",
+  "total_uncompressed": 12,
+  "files": [
+    {"path": "LICENSE", "size": 5, "method": "deflate", "sha256": "aa"},
+    {"path": "ffmpeg/ffmpeg.exe", "size": 7, "method": "kept", "sha256": "bb", "kept": true},
+    {"path": "../outside", "size": 7, "method": "store", "sha256": "cc"}
+  ]
+}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        earlier_runtime_files(dir.path()),
+        [
+            ("aa".into(), 5, runtime.join("LICENSE")),
+            ("bb".into(), 7, runtime.join("ffmpeg/ffmpeg.exe")),
+        ]
+    );
 }
 
 #[test]

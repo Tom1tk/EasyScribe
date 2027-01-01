@@ -26,7 +26,7 @@ use easyscribe_core::{
 };
 use rune::{TextEdit, Waker};
 
-use crate::theme::Theme;
+use crate::theme::C;
 use crate::{dialogs, workers};
 
 pub use bridge::{UiNaming, UiReporter};
@@ -149,15 +149,15 @@ pub enum Tone {
 }
 
 impl Tone {
-    pub fn color(self, t: &Theme) -> rune::Color {
+    pub fn color(self) -> rune::Color {
         match self {
-            Self::Muted => t.muted,
-            Self::Ink => t.ink,
-            Self::Teal => t.teal_ink,
-            Self::Amber => t.amber_ink,
-            Self::Coral => t.coral_ink,
-            Self::Green => t.green_ink,
-            Self::Crimson => t.crimson,
+            Self::Muted => C.muted,
+            Self::Ink => C.ink,
+            Self::Teal => C.teal_ink,
+            Self::Amber => C.amber_ink,
+            Self::Coral => C.coral_ink,
+            Self::Green => C.green_ink,
+            Self::Crimson => C.crimson,
         }
     }
 }
@@ -303,7 +303,6 @@ pub struct PreparingState {
 
 pub struct AppState {
     pub paths: Paths,
-    pub theme: Theme,
     pub mode: Mode,
     pub ui: UiState,
     pub job: Job,
@@ -391,7 +390,6 @@ impl AppState {
         Self {
             diarization_available: init.paths.diarization_available(),
             paths: init.paths,
-            theme: Theme::default(),
             mode: Mode::Files,
             ui: UiState::Idle,
             job: Job::Files,

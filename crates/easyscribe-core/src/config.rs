@@ -25,15 +25,14 @@ pub const SUPPORTED_EXTENSIONS: &[&str] = &[
 pub fn num_threads() -> usize {
     // A hidden diarization worker receives the parent's thread count. Honor it
     // so the child uses the same budget as the process that spawned it.
-    if let Some(value) = std::env::var_os("EASYSCRIBE_NUM_THREADS")
-        && let Some(threads) = value.to_str().and_then(|value| value.parse::<usize>().ok())
-        && threads > 0
-    {
+    let inherited = std::env::var("EASYSCRIBE_NUM_THREADS")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|threads| *threads > 0);
+    if let Some(threads) = inherited {
         return threads.min(64);
     }
-    let logical = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4);
+    let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
     (logical / 2).clamp(4, 8)
 }
 
@@ -41,14 +40,11 @@ pub fn num_threads() -> usize {
 #[derive(Debug, Clone)]
 pub struct Paths {
     pub base_dir: PathBuf,
-    pub models_dir: PathBuf,
-    pub diarization_dir: PathBuf,
     pub vad_model: PathBuf,
     pub live_model: PathBuf,
     pub live_vad: PathBuf,
     pub separator_model: PathBuf,
     pub embedding_model: PathBuf,
-    pub ffmpeg_dir: PathBuf,
     pub ffmpeg_bin: PathBuf,
     pub ffprobe_bin: PathBuf,
     pub openasr_bin: PathBuf,
@@ -60,8 +56,6 @@ pub struct Paths {
     pub settings_file: PathBuf,
     pub default_recordings_dir: PathBuf,
     pub assets_dir: PathBuf,
-    pub icon_ico: PathBuf,
-    pub icon_png: PathBuf,
 }
 
 impl Paths {
@@ -72,10 +66,9 @@ impl Paths {
             // Worker processes inherit both so they read the same extracted
             // runtime while writing settings/temp files to the parent's data
             // directory instead of a second copy beside the models.
-            if let Some(data) = std::env::var_os("EASYSCRIBE_DATA_DIR") {
-                return Self::for_runtime(base, resolve_env_path(data));
-            }
-            return Self::at(base);
+            let data = std::env::var_os("EASYSCRIBE_DATA_DIR")
+                .map_or_else(|| base.clone(), resolve_env_path);
+            return Self::for_runtime(base, data);
         }
         let prepared = crate::payload::prepare()?;
         Self::for_runtime(prepared.runtime_dir, prepared.data_dir)
@@ -89,33 +82,22 @@ impl Paths {
 
     /// Resolve an extracted runtime directory, with user data elsewhere.
     pub fn for_runtime(base: PathBuf, data_dir: PathBuf) -> Result<Self> {
-        let models_dir = base.join("models");
-        let diarization_dir = models_dir.join("diarization");
-        let ffmpeg_dir = base.join("ffmpeg");
-        let exe = if cfg!(windows) {
-            "ffmpeg.exe"
-        } else {
-            "ffmpeg"
-        };
-        let probe = if cfg!(windows) {
-            "ffprobe.exe"
-        } else {
-            "ffprobe"
-        };
-        let bundled_ffmpeg = ffmpeg_dir.join(exe);
-        let bundled_probe = ffmpeg_dir.join(probe);
+        let models = base.join("models");
+        let speakers = models.join("diarization");
+        let live = models.join("live");
+        let openasr = base.join("openasr");
+        let tools = base.join("ffmpeg");
+        let assets_dir = base.join("assets");
+        let exe = std::env::consts::EXE_SUFFIX;
+        let bundled_ffmpeg = tools.join(format!("ffmpeg{exe}"));
         // Development builds may use a system ffmpeg. An installed runtime
         // must use the bundled copy: a missing bundled tool is a startup error,
         // never a silent PATH fallback.
-        let development = base == data_dir;
-        let (ffmpeg_bin, ffprobe_bin) = if bundled_ffmpeg.is_file() {
-            (bundled_ffmpeg, bundled_probe)
-        } else if development {
-            (PathBuf::from("ffmpeg"), PathBuf::from("ffprobe"))
+        let (ffmpeg_bin, ffprobe_bin) = if base == data_dir && !bundled_ffmpeg.is_file() {
+            ("ffmpeg".into(), "ffprobe".into())
         } else {
-            (bundled_ffmpeg, bundled_probe)
+            (bundled_ffmpeg, tools.join(format!("ffprobe{exe}")))
         };
-        let openasr_dir = base.join("openasr");
         let logs_dir = data_dir.join("logs");
         let temp_dir = data_dir.join("temp");
         let recordings_work_dir = data_dir.join("recordings");
@@ -124,31 +106,22 @@ impl Paths {
         std::fs::create_dir_all(&recordings_work_dir)?;
 
         Ok(Self {
-            models_dir: models_dir.clone(),
-            diarization_dir: diarization_dir.clone(),
-            vad_model: models_dir.join("silero_vad.onnx"),
-            live_model: models_dir.join("live").join("en-ru-uk.tzf"),
-            live_vad: models_dir.join("live").join("silero_vad.onnx"),
-            separator_model: diarization_dir.join("segmentation.onnx"),
-            embedding_model: diarization_dir.join("embedding.onnx"),
+            vad_model: models.join("silero_vad.onnx"),
+            live_model: live.join("en-ru-uk.tzf"),
+            live_vad: live.join("silero_vad.onnx"),
+            separator_model: speakers.join("segmentation.onnx"),
+            embedding_model: speakers.join("embedding.onnx"),
             ffmpeg_bin,
             ffprobe_bin,
-            ffmpeg_dir,
-            openasr_bin: openasr_dir.join(if cfg!(windows) {
-                "openasr.exe"
-            } else {
-                "openasr"
-            }),
-            openasr_model: openasr_dir.join("cohere-transcribe-2.0-nano-q8_0.oasr"),
+            openasr_bin: openasr.join(format!("openasr{exe}")),
+            openasr_model: openasr.join("cohere-transcribe-2.0-nano-q8_0.oasr"),
             logs_dir,
-            temp_dir: temp_dir.clone(),
+            temp_dir,
             settings_file: recordings_work_dir.join("settings.json"),
             recordings_work_dir,
             data_dir,
             default_recordings_dir: default_recordings_dir(),
-            assets_dir: base.join("assets"),
-            icon_ico: base.join("assets").join("EasyScribe.ico"),
-            icon_png: base.join("assets").join("EasyScribe.png"),
+            assets_dir,
             base_dir: base,
         })
     }
@@ -181,28 +154,10 @@ impl Paths {
     }
 }
 
-/// Where the app reads models and tools from.
+/// Where a development build reads models and tools from: beside the program
+/// if they are there, else the repository root. `Paths::discover` handles
+/// `EASYSCRIBE_BASE_DIR` before this is reached.
 pub fn dev_base_dir() -> PathBuf {
-    discover_base_dir()
-}
-
-/// Resolve an environment-provided directory. Relative paths are anchored to
-/// the executable, never to a shortcut's working directory (often System32).
-pub(crate) fn resolve_env_path(value: std::ffi::OsString) -> PathBuf {
-    let path = PathBuf::from(value);
-    if path.is_absolute() {
-        return path;
-    }
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join(&path)))
-        .unwrap_or(path)
-}
-
-fn discover_base_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("EASYSCRIBE_BASE_DIR") {
-        return resolve_env_path(dir);
-    }
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
         && (dir.join("models").is_dir() || dir.join("assets").is_dir())
@@ -217,6 +172,17 @@ fn discover_base_dir() -> PathBuf {
         .to_path_buf()
 }
 
+/// Resolve an environment-provided directory. Relative paths are anchored to
+/// the executable, never to a shortcut's working directory (often System32).
+/// Joining leaves an absolute path as it is.
+pub(crate) fn resolve_env_path(value: std::ffi::OsString) -> PathBuf {
+    let path = PathBuf::from(value);
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join(&path)))
+        .unwrap_or(path)
+}
+
 /// The user's Documents folder, or a fallback.
 pub fn default_recordings_dir() -> PathBuf {
     let documents = dirs::document_dir()
@@ -224,16 +190,4 @@ pub fn default_recordings_dir() -> PathBuf {
         .or_else(|| dirs::home_dir().filter(|p| p.is_dir()))
         .unwrap_or_else(|| PathBuf::from("."));
     documents.join(APP_NAME)
-}
-
-/// True when `path` has one of the supported media extensions (case-insensitive).
-pub fn is_supported_media(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .map(|e| {
-            SUPPORTED_EXTENSIONS
-                .iter()
-                .any(|x| e.eq_ignore_ascii_case(x))
-        })
-        .unwrap_or(false)
 }

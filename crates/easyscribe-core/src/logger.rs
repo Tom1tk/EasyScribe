@@ -77,12 +77,6 @@ fn setup_with(logs_dir: &Path, mirror_stdout: bool) -> Result<()> {
     if SETUP_DONE.load(Ordering::SeqCst) {
         return Ok(());
     }
-    setup_inner(logs_dir, mirror_stdout)?;
-    SETUP_DONE.store(true, Ordering::SeqCst);
-    Ok(())
-}
-
-fn setup_inner(logs_dir: &Path, mirror_stdout: bool) -> Result<()> {
     std::fs::create_dir_all(logs_dir)?;
     rotate(logs_dir);
 
@@ -106,6 +100,7 @@ fn setup_inner(logs_dir: &Path, mirror_stdout: bool) -> Result<()> {
     log::info!("{} v{} starting", crate::APP_NAME, crate::APP_VERSION);
     log::info!("{}", "=".repeat(60));
     log::info!("Log file    : {}", log_file.display());
+    SETUP_DONE.store(true, Ordering::SeqCst);
     Ok(())
 }
 
@@ -121,19 +116,14 @@ fn rotate(logs_dir: &Path) {
             let name = e.file_name().to_string_lossy().into_owned();
             name.starts_with(&prefix) && name.ends_with(".log")
         })
-        .filter_map(|e| {
-            let modified = e.metadata().ok()?.modified().ok()?;
-            Some((modified, e.path()))
-        })
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
         .collect();
     logs.sort_by_key(|(time, _)| *time);
-    while logs.len() >= crate::config::MAX_LOG_FILES {
-        if let Some((_, oldest)) = logs.first()
-            && std::fs::remove_file(oldest).is_err()
-        {
+    let excess = (logs.len() + 1).saturating_sub(crate::config::MAX_LOG_FILES);
+    for (_, oldest) in logs.iter().take(excess) {
+        if std::fs::remove_file(oldest).is_err() {
             break;
         }
-        logs.remove(0);
     }
 }
 
@@ -144,11 +134,10 @@ pub fn clean_temp_files(temp_dir: &Path) {
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        let ext = path
+        let temporary = path
             .extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_ascii_lowercase);
-        if matches!(ext.as_deref(), Some("wav" | "json")) {
+            .is_some_and(|e| e.eq_ignore_ascii_case("wav") || e.eq_ignore_ascii_case("json"));
+        if temporary {
             let _ = std::fs::remove_file(path);
         } else if entry
             .file_name()

@@ -7,62 +7,55 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use regex::Regex;
+use crate::outputs::file_name;
 
 pub const MAX_NAME: usize = 120;
 
-fn bad_chars() -> &'static Regex {
-    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    RE.get_or_init(|| Regex::new(r#"[\\/:*?"<>|\x00-\x1f]"#).expect("valid name regex"))
-}
-
-fn reserved() -> &'static Regex {
-    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"(?i)^(con|prn|aux|nul|com[1-9]|lpt[1-9])$").expect("valid reserved regex")
-    })
-}
-
 /// `""` if `name` can be a Windows file name, else what is wrong with it.
 pub fn check_name(name: &str) -> &'static str {
+    let forbidden = |c: char| c < ' ' || r#"\/:*?"<>|"#.contains(c);
     if name.is_empty() {
-        return "Type a name first.";
+        "Type a name first."
+    } else if name.contains(forbidden) {
+        "A name cannot have these characters: \\ / : * ? \" < > |"
+    } else if is_reserved(name) || name.ends_with('.') {
+        "Windows reserves this name. Please choose another."
+    } else if name.chars().count() > MAX_NAME {
+        "Please use a shorter name (at most 120 characters)."
+    } else {
+        ""
     }
-    if bad_chars().is_match(name) {
-        return "A name cannot have these characters: \\ / : * ? \" < > |";
-    }
-    if reserved().is_match(name) || name.ends_with('.') {
-        return "Windows reserves this name. Please choose another.";
-    }
-    if name.chars().count() > MAX_NAME {
-        return "Please use a shorter name (at most 120 characters).";
-    }
-    ""
+}
+
+/// Device names such as `CON` or `LPT1`, in any letter case.
+fn is_reserved(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    matches!(name.as_str(), "con" | "prn" | "aux" | "nul")
+        || name
+            .strip_prefix("com")
+            .or_else(|| name.strip_prefix("lpt"))
+            .is_some_and(|number| matches!(number.as_bytes(), [b'1'..=b'9']))
 }
 
 /// The recording and the transcripts made from it, in its folder, sorted.
 pub fn recording_set(audio: &Path) -> Vec<PathBuf> {
-    let Some(parent) = audio.parent() else {
-        return Vec::new();
-    };
-    let Some(stem) = audio.file_stem().and_then(|s| s.to_str()) else {
+    let stem = audio.file_stem().and_then(|s| s.to_str());
+    let (Some(parent), Some(stem)) = (audio.parent(), stem) else {
         return Vec::new();
     };
     let Ok(entries) = std::fs::read_dir(parent) else {
         return Vec::new();
     };
+    let prefix = format!("{stem} (");
     let mut set: Vec<PathBuf> = entries
         .filter_map(|e| e.ok())
         .map(|e| e.path())
-        .filter(|p| p.is_file())
         .filter(|p| {
-            let ext = p
+            let right_kind = p
                 .extension()
-                .and_then(|e| e.to_str())
-                .map(str::to_ascii_lowercase);
-            let matches_ext = matches!(ext.as_deref(), Some("wav" | "txt"));
-            let file_stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-            matches_ext && (file_stem == stem || file_stem.starts_with(&format!("{stem} (")))
+                .is_some_and(|e| e.eq_ignore_ascii_case("wav") || e.eq_ignore_ascii_case("txt"));
+            let other = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            p.is_file() && right_kind && (other == stem || other.starts_with(&prefix))
         })
         .collect();
     set.sort();
@@ -72,14 +65,9 @@ pub fn recording_set(audio: &Path) -> Vec<PathBuf> {
 /// Windows paths are case-insensitive, so `Meeting.wav` -> `meeting.wav` is a
 /// rename of the same file, not a collision with an existing one.
 fn same_file_name(a: &Path, b: &Path) -> bool {
-    #[cfg(windows)]
-    {
-        a.as_os_str()
-            .to_string_lossy()
-            .eq_ignore_ascii_case(&b.as_os_str().to_string_lossy())
-    }
-    #[cfg(not(windows))]
-    {
+    if cfg!(windows) {
+        a.as_os_str().eq_ignore_ascii_case(b)
+    } else {
         a == b
     }
 }
@@ -100,10 +88,9 @@ pub fn rename_all(
             .file_name()
             .and_then(|n| n.to_str())
             .ok_or_else(|| RenameError::Invalid(path.display().to_string()))?;
-        if !name.starts_with(old_stem) {
-            return Err(RenameError::Invalid(name.to_owned()));
-        }
-        let rest = &name[old_stem.len()..];
+        let rest = name
+            .strip_prefix(old_stem)
+            .ok_or_else(|| RenameError::Invalid(name.to_owned()))?;
         let new_path = path.with_file_name(format!("{new_stem}{rest}"));
         plan.push((path.clone(), new_path));
     }
@@ -112,28 +99,20 @@ pub fn rename_all(
         .iter()
         .find(|(old, new)| new != old && new.exists() && !same_file_name(old, new))
     {
-        return Err(RenameError::Exists(
-            taken
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or_default()
-                .to_owned(),
-        ));
+        return Err(RenameError::Exists(file_name(taken).to_owned()));
     }
 
-    let mut done: Vec<(PathBuf, PathBuf)> = Vec::new();
-    for (old, new) in &plan {
+    for (done, (old, new)) in plan.iter().enumerate() {
         if new != old
             && let Err(e) = std::fs::rename(old, new)
         {
-            for (done_old, done_new) in done.iter().rev() {
+            for (done_old, done_new) in plan.iter().take(done).rev() {
                 if done_new != done_old {
                     let _ = std::fs::rename(done_new, done_old);
                 }
             }
             return Err(RenameError::Io(e));
         }
-        done.push((old.clone(), new.clone()));
     }
 
     Ok(plan.into_iter().collect())

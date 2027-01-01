@@ -14,14 +14,19 @@ use windows_sys::Win32::System::JobObjects::{
     SetInformationJobObject,
 };
 
-static JOB: OnceLock<usize> = OnceLock::new();
+/// The job handle, or `None` if it could not be set up. Stored as a number
+/// because a raw pointer cannot be shared between threads.
+static JOB: OnceLock<Option<usize>> = OnceLock::new();
 
 fn job() -> Option<HANDLE> {
-    let stored = *JOB.get_or_init(|| unsafe {
+    // SAFETY: plain Win32 calls. `info` is zeroed, which is valid for this C
+    // struct, and outlives the call that reads it. The handle is closed only
+    // on the failure path, where it is not stored.
+    let stored = JOB.get_or_init(|| unsafe {
         let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
         if job.is_null() {
             log::warn!("Could not create the child-process job object");
-            return 0;
+            return None;
         }
         let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -34,11 +39,11 @@ fn job() -> Option<HANDLE> {
         if ok == 0 {
             log::warn!("Could not make the child-process job kill on close");
             CloseHandle(job);
-            return 0;
+            return None;
         }
-        job as usize
+        Some(job as usize)
     });
-    (stored != 0).then_some(stored as HANDLE)
+    stored.map(|job| job as HANDLE)
 }
 
 /// Assign a child to the kill-on-close job. Failure is non-fatal: the child
@@ -48,6 +53,8 @@ pub fn assign(child: &std::process::Child) {
 
     let Some(job) = job() else { return };
     let process = child.as_raw_handle() as HANDLE;
+    // SAFETY: `job` is never closed once stored, and `process` is the live
+    // handle owned by `child`.
     let ok = unsafe { AssignProcessToJobObject(job, process) };
     if ok == 0 {
         log::warn!(

@@ -9,37 +9,34 @@ mod results;
 use easyscribe_core::outputs;
 use rune::{Color, Cursor, El, ScrollSpec, col, el, row, text};
 
-use crate::app::{AppState, Job, Mode, Outcome, Phase, PreparingState};
-use crate::theme::{Theme, metric, type_};
+use crate::app::{AppState, Mode, Phase, PreparingState};
+use crate::settings_view::settings_overlay;
+use crate::theme::{C, metric, type_};
 use crate::widgets::{
-    ButtonKind, Icon, body, button, button_with, logo, message_banner, panel, progress_bar, strong,
+    ButtonKind, Icon, body, button, button_with, heading, logo, message_banner, panel, plain,
+    progress_bar, strong,
 };
 
 pub fn view(s: &AppState) -> El {
-    let t = &s.theme;
     if let Some(preparing) = &s.preparing {
-        return preparing_view(t, preparing);
+        return preparing_view(preparing);
     }
-    let middle = if s.log_open {
-        log::view(s)
-    } else {
-        match s.phase() {
-            Phase::SetUp if s.mode == Mode::Files => files::set_up(s),
-            Phase::SetUp => record::set_up(s),
-            Phase::Working => results::working(s),
-            Phase::Naming => results::naming(s),
-            Phase::Recording => record::recording(s),
-            Phase::Finished(outcome) => results::finished(s, outcome),
-        }
+    let (screen, left, buttons) = match s.phase() {
+        Phase::SetUp if s.mode == Mode::Files => files::set_up(s),
+        Phase::SetUp => record::set_up(s),
+        Phase::Working => results::working(s),
+        Phase::Naming => results::naming(s),
+        Phase::Recording => record::recording(s),
+        Phase::Finished(outcome) => results::finished(s, outcome),
     };
     let window = col()
         .key("window")
         .w_full()
         .h_full()
-        .fill(t.bg)
+        .fill(C.bg)
         .child(top_bar(s))
-        .child(middle)
-        .child(bottom_bar(s));
+        .child(if s.log_open { log::view(s) } else { screen })
+        .child(bottom_bar(left, buttons));
     let mut root = el().key("root").w_full().h_full().child(window);
     if s.mic_menu_open && s.mode == Mode::Record && s.idle() && !s.log_open {
         root = root
@@ -50,55 +47,51 @@ pub fn view(s: &AppState) -> El {
             )
             .child(record::mic_menu(s));
     }
-    if s.settings_open {
-        root = root.child(crate::settings_view::settings_overlay(s));
-    }
-    root
+    root.children(s.settings_open.then(|| settings_overlay(s)))
 }
+
+/// The middle of the window, the words at the left of the bottom bar, and the
+/// buttons at its right.
+type Screen = (El, El, Vec<El>);
 
 /// A screen that scrolls when the window is too short for it.
 fn page(key: &'static str, parts: Vec<El>) -> El {
-    let content = col().w_full().padding(metric::GUTTER).gap(16.0);
     col()
         .key(key)
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .child(parts.into_iter().fold(content, El::child))
+        .scroll(ScrollSpec::default())
+        .child(
+            col()
+                .w_full()
+                .padding(metric::GUTTER)
+                .gap(16.0)
+                .children(parts),
+        )
 }
 
 /// A screen whose last part takes the free height.
 fn full_page(key: &'static str, parts: Vec<El>) -> El {
-    let content = col()
+    col()
         .key(key)
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .padding(metric::GUTTER)
-        .gap(16.0);
-    parts.into_iter().fold(content, El::child)
+        .gap(16.0)
+        .children(parts)
 }
 
 fn top_bar(s: &AppState) -> El {
-    let t = &s.theme;
     let log_label = if s.log_open { "Close log" } else { "Log" };
-    let mut log = button_with(
-        t,
-        Some(Icon::List),
-        log_label,
-        ButtonKind::Plain,
-        true,
-        |s: &mut AppState| {
-            s.log_open = !s.log_open;
-            s.mic_menu_open = false;
-        },
-    )
+    let mut log = button_with(Some(Icon::List), log_label, ButtonKind::Plain, true, |s| {
+        s.log_open = !s.log_open;
+        s.mic_menu_open = false;
+    })
     .key("toggle-details");
     if s.log_open {
-        log = log.fill(t.teal_soft).border(1.0, t.teal);
+        log = log.fill(C.teal_soft).border(1.0, C.teal);
     }
     let bar = row()
         .w_full()
@@ -120,7 +113,6 @@ fn top_bar(s: &AppState) -> El {
         .child(log)
         .child(
             button_with(
-                t,
                 Some(Icon::Gear),
                 "Settings",
                 ButtonKind::Plain,
@@ -132,29 +124,28 @@ fn top_bar(s: &AppState) -> El {
     col()
         .w_full()
         .shrink_by(0.0)
-        .fill(t.surface)
+        .fill(C.surface)
         .child(bar)
-        .child(el().w_full().h(1.0).fill(t.border))
+        .child(el().w_full().h(1.0).fill(C.border))
 }
 
 fn tab(s: &AppState, mode: Mode) -> El {
-    let t = &s.theme;
     let (key, label, icon, ink, line) = match mode {
-        Mode::Files => ("mode-files", "Files", Icon::Document, t.teal_ink, t.teal),
+        Mode::Files => ("mode-files", "Files", Icon::Document, C.teal_ink, C.teal),
         Mode::Record => (
             "mode-record",
             "Record",
             Icon::Microphone,
-            t.coral_ink,
-            t.coral,
+            C.coral_ink,
+            C.coral,
         ),
     };
     let active = s.mode == mode;
     let enabled = active || s.idle();
     let (ink, font) = match (active, enabled) {
         (true, _) => (ink, type_::TAB_ON),
-        (false, true) => (t.muted, type_::TAB),
-        (false, false) => (t.faint, type_::TAB),
+        (false, true) => (C.muted, type_::TAB),
+        (false, false) => (C.faint, type_::TAB),
     };
     let mut tab = col()
         .key(key)
@@ -185,7 +176,7 @@ fn tab(s: &AppState, mode: Mode) -> El {
             .on_press(move |s: &mut AppState| s.switch_mode(mode));
     }
     if enabled && !active {
-        tab = tab.hover(t.surface_alt);
+        tab = tab.hover(C.surface_alt);
     }
     tab
 }
@@ -193,14 +184,13 @@ fn tab(s: &AppState, mode: Mode) -> El {
 /// A button of the bottom bar. The bar's buttons change meaning in place, so a
 /// second click that lands just after a change is ignored.
 fn action(
-    s: &AppState,
     key: &'static str,
     label: &'static str,
     kind: ButtonKind,
     enabled: bool,
     run: impl Fn(&mut AppState) + 'static,
 ) -> El {
-    button(&s.theme, label, kind, enabled, move |s: &mut AppState| {
+    button(label, kind, enabled, move |s| {
         if s.settled() {
             run(s);
         }
@@ -208,16 +198,7 @@ fn action(
     .key(key)
 }
 
-fn bottom_bar(s: &AppState) -> El {
-    let t = &s.theme;
-    let (left, buttons) = match s.phase() {
-        Phase::SetUp if s.mode == Mode::Files => files::actions(s),
-        Phase::SetUp => record::set_up_actions(s),
-        Phase::Working => results::working_actions(s),
-        Phase::Naming => results::naming_actions(s),
-        Phase::Recording => record::recording_actions(s),
-        Phase::Finished(outcome) => finished_actions(s, outcome),
-    };
+fn bottom_bar(left: El, buttons: Vec<El>) -> El {
     let bar = row()
         .key("actions")
         .w_full()
@@ -226,136 +207,71 @@ fn bottom_bar(s: &AppState) -> El {
         .px(metric::GUTTER)
         .gap(12.0)
         .center_y()
-        .child(row().grow(1.0).min_w(0.0).child(left));
+        .child(row().grow(1.0).min_w(0.0).child(left))
+        .children(buttons);
     col()
         .w_full()
         .shrink_by(0.0)
-        .fill(t.surface)
-        .child(el().w_full().h(1.0).fill(t.border))
-        .child(buttons.into_iter().fold(bar, El::child))
-}
-
-fn finished_actions(s: &AppState, outcome: Outcome) -> (El, Vec<El>) {
-    use ButtonKind::{Big, Primary};
-    let again = if s.job == Job::Files {
-        "Transcribe more"
-    } else {
-        "New recording"
-    };
-    let left = action(s, "start-over", again, Big, true, AppState::start_over);
-    let has_folder = s.last_output_folder.is_some();
-    let done = outcome == Outcome::Done;
-    let one = done && s.last_transcript.is_some() && !(s.job == Job::Files && s.outputs.len() > 1);
-    let mut buttons = Vec::new();
-    if !s.log_open && matches!(outcome, Outcome::Failed | Outcome::Fatal) {
-        buttons.push(action(s, "open-log", "Open log", Big, true, |s| {
-            s.log_open = true;
-        }));
-    }
-    if has_folder && outcome != Outcome::Fatal {
-        let kind = if done && !one { Primary } else { Big };
-        buttons.push(action(s, "open-folder", "Open folder", kind, true, |s| {
-            s.open_folder();
-        }));
-    }
-    if one {
-        buttons.push(action(
-            s,
-            "open-transcript",
-            "Open transcript",
-            Primary,
-            true,
-            |s| s.open_transcript(),
-        ));
-    } else if !done && s.can_retry() {
-        let label = if outcome == Outcome::Partial {
-            "Try failed again"
-        } else {
-            "Try again"
-        };
-        buttons.push(action(
-            s,
-            "try-again",
-            label,
-            Primary,
-            true,
-            AppState::retry,
-        ));
-    }
-    (left, buttons)
+        .fill(C.surface)
+        .child(el().w_full().h(1.0).fill(C.border))
+        .child(bar)
 }
 
 /// The muted words at the left of the bottom bar.
-fn note(t: &Theme, value: impl Into<String>) -> El {
-    body(value, t.muted).max_lines(1).truncate_middle()
+fn note(value: impl Into<String>) -> El {
+    body(value, C.muted).max_lines(1).truncate_middle()
 }
 
-fn preparing_view(t: &Theme, preparing: &PreparingState) -> El {
+fn preparing_view(preparing: &PreparingState) -> El {
     let message = if preparing.error.is_some() {
         "EasyScribe could not unpack its program files."
     } else {
         "Unpacking the speech engine. This happens once; later launches start straight away."
     };
-    let mut card = panel(t)
-        .key("preparing-card")
-        .w(560.0)
-        .padding(26.0)
+    let title = row()
         .gap(14.0)
-        .child(
-            row().gap(14.0).center_y().child(logo(38.0)).child(
-                text("Preparing EasyScribe")
-                    .font(type_::HEADING)
-                    .color(t.ink),
-            ),
-        )
-        .child(body(message, t.muted).wrap());
-    if let Some(error) = &preparing.error {
-        card = card.child(message_banner(t, error, true)).child(
+        .center_y()
+        .child(logo(38.0))
+        .child(heading("Preparing EasyScribe"));
+    let rest = if let Some(error) = &preparing.error {
+        vec![
+            message_banner(error, true),
             row()
                 .w_full()
                 .justify_end()
                 .gap(10.0)
-                .child(
-                    button(t, "Quit", ButtonKind::Plain, true, |_: &mut AppState| {
-                        std::process::exit(1)
-                    })
-                    .key("prepare-quit"),
-                )
-                .child(
-                    button(
-                        t,
-                        "Try again",
-                        ButtonKind::Plain,
-                        true,
-                        |s: &mut AppState| s.begin_prepare(),
-                    )
-                    .key("prepare-retry"),
-                ),
-        );
+                .child(plain("Quit", |_| std::process::exit(1)).key("prepare-quit"))
+                .child(plain("Try again", AppState::begin_prepare).key("prepare-retry")),
+        ]
     } else {
         let done = preparing.progress;
-        card = card
-            .child(
-                row()
-                    .w_full()
-                    .justify_between()
-                    .child(strong(preparing.stage.clone(), t.ink))
-                    .child(strong(percent(done), t.ink)),
+        vec![
+            row()
+                .w_full()
+                .justify_between()
+                .child(strong(preparing.stage.clone(), C.ink))
+                .child(strong(percent(done), C.ink)),
+            progress_bar("Preparing EasyScribe", Some(done), C.teal),
+            body(
+                "Your recordings stay on this computer. EasyScribe never connects to the internet.",
+                C.muted,
             )
-            .child(progress_bar(t, "Preparing EasyScribe", Some(done), t.teal))
-            .child(
-                body(
-                    "Your recordings stay on this computer. EasyScribe never connects to the internet.",
-                    t.muted,
-                )
-                .wrap(),
-            );
-    }
+            .wrap(),
+        ]
+    };
+    let card = panel()
+        .key("preparing-card")
+        .w(560.0)
+        .padding(26.0)
+        .gap(14.0)
+        .child(title)
+        .child(body(message, C.muted).wrap())
+        .children(rest);
     col()
         .key("preparing")
         .w_full()
         .h_full()
-        .fill(t.bg)
+        .fill(C.bg)
         .center()
         .justify_center()
         .child(card)

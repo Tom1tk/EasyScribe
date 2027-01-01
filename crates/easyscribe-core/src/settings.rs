@@ -2,12 +2,13 @@
 //! A missing or broken file means "use the defaults"; unknown keys survive a
 //! save.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
+use crate::Result;
 use crate::gpu::SpeechDevice;
-use crate::{Error, Result};
 
 const RECORDINGS_DIR_KEY: &str = "recordings_dir";
 const SPEAKER_SPEED_KEY: &str = "speaker_speed_factor";
@@ -26,25 +27,10 @@ pub struct Settings {
 impl Settings {
     pub fn load(path: impl Into<PathBuf>) -> Self {
         let path = path.into();
-        let data = match std::fs::read_to_string(&path) {
-            Ok(text) => match serde_json::from_str::<Value>(&text) {
-                Ok(Value::Object(map)) => map,
-                Ok(_) => {
-                    backup_broken(&path, &text);
-                    Map::new()
-                }
-                Err(e) => {
-                    log::warn!("Could not read settings, using defaults: {e}");
-                    backup_broken(&path, &text);
-                    Map::new()
-                }
-            },
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Map::new(),
-            Err(e) => {
-                log::warn!("Could not read settings, using defaults: {e}");
-                Map::new()
-            }
-        };
+        let data = read(&path).unwrap_or_else(|e| {
+            log::warn!("Could not read settings, using defaults: {e}");
+            Map::new()
+        });
         Self { path, data }
     }
 
@@ -126,14 +112,7 @@ impl Settings {
         // Workers write other keys through their own `Settings` instance
         // (speaker speed). Reload before merging so a folder change cannot
         // clobber those values.
-        let mut data = std::fs::read_to_string(&self.path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-            .and_then(|value| match value {
-                Value::Object(map) => Some(map),
-                _ => None,
-            })
-            .unwrap_or_default();
+        let mut data = read(&self.path)?;
         data.remove(key);
         if let Some(value) = value {
             data.insert(key.to_string(), value);
@@ -146,33 +125,38 @@ impl Settings {
         let temp = self
             .path
             .with_extension(format!("json.{}.tmp", uuid::Uuid::new_v4().simple()));
-        let write = (|| -> std::io::Result<()> {
-            use std::io::Write;
-            let mut file = std::fs::File::create(&temp)?;
-            file.write_all(text.as_bytes())?;
-            file.sync_all()?;
-            drop(file);
-            std::fs::rename(&temp, &self.path)
-        })();
-        if let Err(e) = write {
-            let _ = std::fs::remove_file(&temp);
-            log::warn!("Could not save settings: {e}");
-            return Err(Error::Io(e));
-        }
+        std::fs::File::create(&temp)
+            .and_then(|mut file| {
+                file.write_all(text.as_bytes())?;
+                file.sync_all()
+            })
+            .and_then(|()| std::fs::rename(&temp, &self.path))
+            .inspect_err(|e| {
+                let _ = std::fs::remove_file(&temp);
+                log::warn!("Could not save settings: {e}");
+            })?;
         Ok(())
     }
 }
 
-/// Keep a malformed settings file beside the original before defaults are
-/// written over it. The audit's "settings recovery" improvement.
-fn backup_broken(path: &Path, _text: &str) {
+/// A missing file has no settings. A broken one is moved aside first, so that
+/// saving does not destroy it. Any other failure is an error: saving over a
+/// file that could not be read would lose every other choice.
+fn read(path: &Path) -> std::io::Result<Map<String, Value>> {
+    let bytes = match std::fs::read(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
+        read => read?,
+    };
+    Ok(serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+        log::warn!("Could not read settings, using defaults: {e}");
+        backup_broken(path);
+        Map::new()
+    }))
+}
+
+fn backup_broken(path: &Path) {
     let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
-    let backup = path.with_file_name(format!(
-        "{}.broken-{stamp}",
-        path.file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("settings.json")
-    ));
+    let backup = path.with_extension(format!("json.broken-{stamp}"));
     match std::fs::rename(path, &backup) {
         Ok(()) => log::warn!("Moved unreadable settings to {}", backup.display()),
         Err(e) => log::warn!("Could not back up unreadable settings: {e}"),
@@ -269,5 +253,44 @@ mod tests {
         s.save_speaker_speed(2.0).unwrap();
         let value: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(value["other"], 7);
+    }
+
+    /// The file version 4 wrote must keep working.
+    #[test]
+    fn reads_a_version_4_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let chosen = dir.path().join("Chosen");
+        std::fs::create_dir(&chosen).unwrap();
+        let text = serde_json::json!({
+            "agent_access_enabled": true,
+            "recordings_dir": chosen,
+            "speaker_speed_factor": 0.871,
+        });
+        std::fs::write(&path, text.to_string()).unwrap();
+        let s = Settings::load(&path);
+        assert!(s.load_agent_access());
+        assert_eq!(s.load_recordings_dir(), Some(chosen));
+        assert_eq!(s.load_speaker_speed(), Some(0.871));
+        assert_eq!(s.load_speech_device(), SpeechDevice::Auto);
+    }
+
+    #[test]
+    fn a_broken_file_is_kept_beside_the_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        for broken in [&b"{not json"[..], b"[1]", b"\xff\xfe"] {
+            std::fs::write(&path, broken).unwrap();
+            let mut s = Settings::load(&path);
+            s.save_agent_access(true).unwrap();
+            assert!(Settings::load(&path).load_agent_access());
+            let backup = std::fs::read_dir(dir.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .find(|p| p.to_string_lossy().contains(".broken-"))
+                .unwrap();
+            assert_eq!(std::fs::read(&backup).unwrap(), broken);
+            std::fs::remove_file(backup).unwrap();
+        }
     }
 }
