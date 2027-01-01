@@ -55,7 +55,7 @@ jobs:
       - name: What the programs need from the system
         run: |
           cd target/package/runtime
-          for program in openasr/openasr ffmpeg/ffmpeg ffmpeg/ffprobe ../../release/easyscribe; do
+          for program in openasr/openasr ffmpeg/ffmpeg ../../release/easyscribe; do
             echo "== $program"
             if [ "$RUNNER_OS" = Linux ]; then
               ldd "$program"

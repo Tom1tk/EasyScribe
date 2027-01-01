@@ -85,23 +85,23 @@ cp "$downloads/cohere-transcribe-2.0-nano-q8_0.oasr" "$runtime/openasr/"
 
 # ffmpeg from source: only what reads sound from a file. No network code, no
 # GPL parts, and no libraries from the build computer.
-ffmpeg_flags=(--disable-network --disable-autodetect --disable-doc --disable-ffplay
+ffmpeg_flags=(--disable-network --disable-autodetect --disable-doc --disable-ffplay --disable-ffprobe
   --disable-encoders --enable-encoder=pcm_s16le --disable-muxers --enable-muxer=wav
   --disable-devices --disable-hwaccels --disable-debug)
 built=$downloads/ffmpeg-7.1.6-$system
-if [ ! -x "$built/ffprobe" ]; then
+if [ ! -x "$built/ffmpeg" ]; then
   tar -xJf "$downloads/ffmpeg-7.1.6.tar.xz" -C "$work"
   (
     cd "$work/ffmpeg-7.1.6"
     ./configure "${ffmpeg_flags[@]}" >configure.log || { tail -20 configure.log ffbuild/config.log; exit 1; }
-    make -j"$jobs" ffmpeg ffprobe >make.log 2>&1 || { tail -40 make.log; exit 1; }
+    make -j"$jobs" ffmpeg >make.log 2>&1 || { tail -40 make.log; exit 1; }
   )
   mkdir -p "$built"
-  # ffprobe last: its presence marks a complete build.
-  cp "$work/ffmpeg-7.1.6/"{ffmpeg,COPYING.LGPLv2.1,LICENSE.md} "$built/"
-  cp "$work/ffmpeg-7.1.6/ffprobe" "$built/"
+  # ffmpeg last: its presence marks a complete build.
+  cp "$work/ffmpeg-7.1.6/"{COPYING.LGPLv2.1,LICENSE.md} "$built/"
+  cp "$work/ffmpeg-7.1.6/ffmpeg" "$built/"
 fi
-cp "$built/ffmpeg" "$built/ffprobe" "$runtime/ffmpeg/"
+cp "$built/ffmpeg" "$runtime/ffmpeg/"
 
 cp -R assets licenses LICENSE "$runtime/"
 rm "$runtime/assets/EasyScribe.ico" "$runtime"/licenses/{FFmpeg-GPL-3.0,Microsoft-VC-Redistributable}.txt

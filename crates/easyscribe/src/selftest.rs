@@ -34,7 +34,7 @@ fn checks(paths: &Paths, log: &mut SelftestLog) -> Result<(), String> {
         .and_then(|value| value.parse::<f64>().ok())
         .filter(|value| *value > 0.0)
         .unwrap_or(180.0);
-    let logical = std::thread::available_parallelism().map_or(0, |n| n.get());
+    let logical = std::thread::available_parallelism().map_or(0, std::num::NonZero::get);
     log.line(format_args!(
         "info: {logical} logical CPU(s), the speech model uses {} thread(s)",
         config::num_threads()
@@ -271,6 +271,7 @@ fn check_speakers(paths: &Paths, wav: &Path) -> Result<(), String> {
     unsafe { std::env::set_var("EASYSCRIBE_DIARIZE_TIMEOUT_SEC", "180") };
     let result =
         diarizer::diarize_in_child(paths, wav, &CancelToken::new(), Arc::new(SilentReporter));
+    // SAFETY: as above, no other thread uses the environment.
     unsafe { std::env::remove_var("EASYSCRIBE_DIARIZE_TIMEOUT_SEC") };
     let (turns, _) = result.map_err(|e| e.to_string())?;
     if turns.is_empty() {

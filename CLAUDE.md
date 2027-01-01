@@ -22,7 +22,7 @@ rules are in the git history under its release tags.
 "Nothing leaves this computer" is the promise the app is chosen for. No update checks,
 telemetry, crash upload or model downloads. `tests/offline.rs` fails if a crate that can
 use the network becomes a dependency.
-- Every ffmpeg and ffprobe call keeps `-protocol_whitelist file`.
+- Every ffmpeg call keeps `-protocol_whitelist file`.
 - `openasr` does contain download and server code. Always start it with `--offline` and
   `OPENASR_OFFLINE=1`. Do not use `--word-timestamps=aligned`: it can install a pack.
 

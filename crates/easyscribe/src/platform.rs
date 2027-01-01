@@ -15,12 +15,14 @@ fn wide(text: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
 
 pub fn set_app_identity() {
     #[cfg(windows)]
-    unsafe {
+    {
         #[link(name = "shell32")]
         unsafe extern "system" {
             fn SetCurrentProcessExplicitAppUserModelID(id: *const u16) -> i32;
         }
-        let _ = SetCurrentProcessExplicitAppUserModelID(wide("EasyScribe.App").as_ptr());
+        let id = wide("EasyScribe.App");
+        // SAFETY: `id` ends in a zero and outlives the call.
+        unsafe { SetCurrentProcessExplicitAppUserModelID(id.as_ptr()) };
     }
 }
 
@@ -69,6 +71,8 @@ pub fn set_window_icon(window: &rune::WindowHandle) {
             (ICON_BIG, SM_CXICON, SM_CYICON),
             (ICON_SMALL, SM_CXSMICON, SM_CYSMICON),
         ] {
+            // SAFETY: `hwnd` is the live window of this callback. The icon is shared, so
+            // it stays valid after this block.
             unsafe {
                 let icon = LoadImageW(
                     GetModuleHandleW(std::ptr::null()),
@@ -105,7 +109,8 @@ pub fn open_path(path: &Path) -> Result<(), String> {
         }
         let (verb, file) = (wide("open"), wide(path));
         let (window, none) = (std::ptr::null_mut(), std::ptr::null());
-        // ShellExecuteW returns a value greater than 32 on success.
+        // SAFETY: both strings end in a zero and outlive the call; the other pointers may
+        // be null. A result above 32 means success.
         let result = unsafe { ShellExecuteW(window, verb.as_ptr(), file.as_ptr(), none, none, 1) };
         if result as isize > 32 {
             Ok(())

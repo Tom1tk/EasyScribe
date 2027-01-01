@@ -13,7 +13,7 @@ Programs and libraries
 
 The Mac and Linux packages differ from the Windows program in these parts:
 
-  FFmpeg 7.1.6 (ffmpeg, ffprobe in the "ffmpeg" folder)
+  FFmpeg 7.1.6 (ffmpeg in the "ffmpeg" folder)
     License:  GNU Lesser General Public License version 2.1 or later
               licenses/FFmpeg-LGPL-2.1.txt, licenses/FFmpeg-LICENSE.md
     Source:   https://ffmpeg.org/releases/ffmpeg-7.1.6.tar.xz, unmodified
@@ -37,7 +37,7 @@ The Mac and Linux packages differ from the Windows program in these parts:
 Everything else below applies to all systems. Where it says EasyScribe.exe or
 openasr.exe, the Mac and Linux programs have no ".exe".
 
-FFmpeg 7.1.1, Windows only (ffmpeg.exe, ffprobe.exe in the "ffmpeg" folder)
+FFmpeg 7.1.1, Windows only (ffmpeg.exe in the "ffmpeg" folder)
   License:  GNU General Public License version 3 (GPL v3)
             licenses/FFmpeg-GPL-3.0.txt, licenses/FFmpeg-LICENSE.md
   Binaries: "essentials" build by Gyan Doshi

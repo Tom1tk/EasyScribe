@@ -283,6 +283,7 @@ fn initial_height() -> f32 {
             fn GetDpiForSystem() -> u32;
         }
         const SM_CYSCREEN: i32 = 1;
+        // SAFETY: both calls only read numbers from the system.
         unsafe {
             let screen = GetSystemMetrics(SM_CYSCREEN) as f32;
             let dpi = GetDpiForSystem() as f32;

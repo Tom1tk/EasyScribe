@@ -46,7 +46,6 @@ pub struct Paths {
     pub separator_model: PathBuf,
     pub embedding_model: PathBuf,
     pub ffmpeg_bin: PathBuf,
-    pub ffprobe_bin: PathBuf,
     pub openasr_bin: PathBuf,
     pub openasr_model: PathBuf,
     pub data_dir: PathBuf,
@@ -86,17 +85,16 @@ impl Paths {
         let speakers = models.join("diarization");
         let live = models.join("live");
         let openasr = base.join("openasr");
-        let tools = base.join("ffmpeg");
         let assets_dir = base.join("assets");
         let exe = std::env::consts::EXE_SUFFIX;
-        let bundled_ffmpeg = tools.join(format!("ffmpeg{exe}"));
+        let bundled_ffmpeg = base.join("ffmpeg").join(format!("ffmpeg{exe}"));
         // Development builds may use a system ffmpeg. An installed runtime
         // must use the bundled copy: a missing bundled tool is a startup error,
         // never a silent PATH fallback.
-        let (ffmpeg_bin, ffprobe_bin) = if base == data_dir && !bundled_ffmpeg.is_file() {
-            ("ffmpeg".into(), "ffprobe".into())
+        let ffmpeg_bin = if base == data_dir && !bundled_ffmpeg.is_file() {
+            "ffmpeg".into()
         } else {
-            (bundled_ffmpeg, tools.join(format!("ffprobe{exe}")))
+            bundled_ffmpeg
         };
         let logs_dir = data_dir.join("logs");
         let temp_dir = data_dir.join("temp");
@@ -112,7 +110,6 @@ impl Paths {
             separator_model: speakers.join("segmentation.onnx"),
             embedding_model: speakers.join("embedding.onnx"),
             ffmpeg_bin,
-            ffprobe_bin,
             openasr_bin: openasr.join(format!("openasr{exe}")),
             openasr_model: openasr.join("cohere-transcribe-2.0-nano-q8_0.oasr"),
             logs_dir,

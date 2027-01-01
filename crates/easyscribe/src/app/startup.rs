@@ -66,22 +66,14 @@ fn offer_recovery(paths: &Paths, orphan: &recovery::Orphan) {
     }
 }
 
-/// Startup dependency check from `main.py`: missing ffmpeg/model files abort before the GUI.
+/// Names the program files that are missing, if any.
 pub fn startup_error(paths: &Paths) -> Option<String> {
     let mut errors: Vec<String> = Vec::new();
     if ffmpeg::validate_ffmpeg(paths).is_err() {
-        if !paths.ffmpeg_bin.is_file() {
-            errors.push(format!(
-                "ffmpeg not found.\nExpected at: {}\n\nThe bundled ffmpeg folder may be missing.",
-                paths.ffmpeg_bin.display()
-            ));
-        }
-        if !paths.ffprobe_bin.is_file() {
-            errors.push(format!(
-                "ffprobe not found.\nExpected at: {}",
-                paths.ffprobe_bin.display()
-            ));
-        }
+        errors.push(format!(
+            "ffmpeg not found.\nExpected at: {}\n\nThe bundled ffmpeg folder may be missing.",
+            paths.ffmpeg_bin.display()
+        ));
     }
     let missing = paths.validate_models();
     if !missing.is_empty() {

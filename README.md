@@ -185,7 +185,7 @@ EasyScribe never sends data off the computer. How this is enforced:
 - **All models are local.** They are extracted from the executable into the runtime cache. There are no model downloads at runtime.
 - **The app has no network code.** `crates/easyscribe-core/tests/offline.rs` fails if a network-capable crate becomes a runtime dependency.
 - **The speech program is started offline.** `openasr` is a separate open-source program that can download models. EasyScribe never uses that part: it always starts it with `--offline` and a model file from this computer.
-- **ffmpeg and ffprobe read local files only.** They run with `-protocol_whitelist file`, so a playlist or concat file cannot make them fetch a URL.
+- **ffmpeg reads local files only.** It runs with `-protocol_whitelist file`, so a playlist or concat file cannot make them fetch a URL.
 - **Temporary audio is deleted.** Converted WAV files, speaker samples and decoder output are removed after each file, at startup and at exit.
 - **No accounts, telemetry or update checks.**
 
