@@ -183,15 +183,8 @@ impl Server {
 
     fn run_tool(&self, id: Value, name: &str, args: &Map<String, Value>, token: Option<Value>) {
         log::info!("Agent called {name}");
-        let mut progress = ProgressSender {
-            server: self,
-            token,
-            count: 0,
-            last: String::new(),
-        };
-        let outcome = tools::call(&self.context, name, args, &mut |fraction, status| {
-            progress.send(fraction, status);
-        });
+        let mut progress = self.progress_sender(token);
+        let outcome = tools::call(&self.context, name, args, &mut progress);
         match outcome {
             Some(Ok(value)) => {
                 let text = serde_json::to_string_pretty(&value).unwrap_or_default();
@@ -209,6 +202,30 @@ impl Server {
                 self.result(id, error_result(&message));
             }
             None => self.error(id, INVALID_PARAMS, &format!("Unknown tool: {name}")),
+        }
+    }
+
+    /// Sends `notifications/progress` while `get_job` waits, when the agent
+    /// gave a progress token. Job progress restarts at each step, but MCP
+    /// progress must always rise, so `progress` counts updates and `message`
+    /// holds the step and its percentage.
+    fn progress_sender(&self, token: Option<Value>) -> impl FnMut(f64, &str) {
+        let (mut count, mut last) = (0_u64, String::new());
+        move |fraction: f64, status: &str| {
+            let Some(token) = &token else {
+                return;
+            };
+            let message = format!("{status} ({:.0}%)", fraction * 100.0);
+            if last == message {
+                return;
+            }
+            count += 1;
+            self.send(&json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/progress",
+                "params": {"progressToken": token, "progress": count, "message": message},
+            }));
+            last = message;
         }
     }
 
@@ -243,40 +260,6 @@ impl Server {
 
 fn error_result(message: &str) -> Value {
     json!({"content": [{"type": "text", "text": message}], "isError": true})
-}
-
-/// Sends `notifications/progress` while `get_job` waits, when the agent gave
-/// a progress token. Job progress restarts at each step, but MCP progress
-/// must always rise, so `progress` counts updates and `message` holds the
-/// step and its percentage.
-struct ProgressSender<'a> {
-    server: &'a Server,
-    token: Option<Value>,
-    count: u64,
-    last: String,
-}
-
-impl ProgressSender<'_> {
-    fn send(&mut self, fraction: f64, status: &str) {
-        let Some(token) = &self.token else {
-            return;
-        };
-        let message = format!("{status} ({:.0}%)", fraction * 100.0);
-        if self.last == message {
-            return;
-        }
-        self.count += 1;
-        self.server.send(&json!({
-            "jsonrpc": "2.0",
-            "method": "notifications/progress",
-            "params": {
-                "progressToken": token,
-                "progress": self.count,
-                "message": message,
-            },
-        }));
-        self.last = message;
-    }
 }
 
 #[cfg(test)]
