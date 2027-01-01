@@ -9,7 +9,7 @@ use std::thread::JoinHandle;
 use serde_json::{Map, Value, json};
 
 use super::tools::{self, ToolError};
-use super::{Context, Prepared};
+use super::{Context, Prepared, lock};
 
 /// Protocol versions with the `initialize` handshake, newest first.
 const SUPPORTED_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -287,13 +287,9 @@ impl<'a> ProgressSender<'a> {
     }
 }
 
-fn lock<T: ?Sized>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|poison| poison.into_inner())
-}
-
 #[cfg(test)]
 mod tests {
-    use super::super::jobs::tests::FakePipeline;
+    use super::super::jobs::tests::fake_pipeline;
     use super::*;
     use crate::Paths;
     use crate::settings::Settings;
@@ -375,10 +371,7 @@ mod tests {
         let prepared = Prepared {
             paths,
             problem: None,
-            pipeline: Arc::new(FakePipeline {
-                gate: None,
-                fail: false,
-            }),
+            pipeline: fake_pipeline(None, false),
             workspace: None,
         };
         serve(

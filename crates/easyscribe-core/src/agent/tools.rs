@@ -188,8 +188,11 @@ pub(crate) fn call(
         "read_log" => |rt, args, _| read_log(rt, args),
         _ => return Err(ToolError::Unknown(name.to_string())),
     };
-    let runtime = context.runtime(READY_WAIT).map_err(ToolError::Failed)?;
-    if !runtime.access_enabled() {
+    let runtime = context
+        .runtime(READY_WAIT)
+        .ok_or_else(|| ToolError::Failed(STILL_PREPARING.into()))?
+        .map_err(ToolError::Failed)?;
+    if !(runtime.access)() {
         return fail(ACCESS_OFF);
     }
     handler(&runtime, args, on_progress)
@@ -198,26 +201,26 @@ pub(crate) fn call(
 fn get_status(context: &Context) -> ToolResult {
     let version = env!("CARGO_PKG_VERSION");
     let runtime = match context.runtime(STATUS_READY_WAIT) {
-        Ok(runtime) => runtime,
-        Err(problem) => {
-            let ready = problem == STILL_PREPARING;
+        Some(Ok(runtime)) => runtime,
+        preparing_or_failed => {
+            let problem = preparing_or_failed.and_then(Result::err);
             return Ok(json!({
                 "version": version,
                 "ready": false,
                 "agent_access": Value::Null,
-                "problem": if ready { Value::Null } else { json!(problem) },
-                "message": if ready { STILL_PREPARING } else { "" },
+                "message": if problem.is_some() { "" } else { STILL_PREPARING },
+                "problem": problem,
             }));
         }
     };
-    let access = runtime.access_enabled();
+    let access = (runtime.access)();
     let (running, queued) = runtime.queue.counts();
     let mut status = json!({
         "version": version,
         "ready": runtime.problem.is_none(),
         "agent_access": access,
         "problem": runtime.problem,
-        "engine": runtime.engine,
+        "engine": crate::openasr::ENGINE_LABEL,
         "speakers_available": runtime.speakers_available,
         "supported_extensions": outputs::supported_extensions_display(),
         "recordings_folder": recordings_folder(&runtime).display().to_string(),

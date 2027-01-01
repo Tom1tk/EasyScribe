@@ -1,4 +1,4 @@
-use super::super::jobs::tests::FakePipeline;
+use super::super::jobs::tests::fake_pipeline;
 use super::super::{Context, Prepared};
 use super::*;
 use crate::Paths;
@@ -24,10 +24,7 @@ fn setup(access: bool) -> Setup {
     let context = Context::ready(Prepared {
         paths: paths.clone(),
         problem: None,
-        pipeline: Arc::new(FakePipeline {
-            gate: None,
-            fail: false,
-        }),
+        pipeline: fake_pipeline(None, false),
         workspace: None,
     });
     Setup {
