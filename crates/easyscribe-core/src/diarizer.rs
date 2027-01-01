@@ -1,14 +1,12 @@
 //! Speaker diarization and its time estimate.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
-
 use crate::audio::{load_wav_float32, wav_duration};
+use crate::child::{self, Line};
 use crate::ffmpeg::fmt_duration;
 use crate::local_diarize::{Config as DiarizeConfig, LocalDiarizer};
 use crate::model::{Segment, Turn};
@@ -198,134 +196,51 @@ pub fn diarize_in_child(
     cancel: &CancelToken,
     reporter: Arc<dyn Reporter>,
 ) -> Result<(Vec<Turn>, f64)> {
-    let exe = std::env::current_exe().map_err(Error::Io)?;
-    let mut command = Command::new(&exe);
-    command
-        .arg("--worker")
-        .arg("diarize")
-        .arg("--wav")
+    let child = child::command(&std::env::current_exe()?)
+        .args(["--worker", "diarize", "--wav"])
         .arg(audio_path)
         .env("EASYSCRIBE_BASE_DIR", &paths.base_dir)
         .env("EASYSCRIBE_DATA_DIR", &paths.data_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
-    let mut child = command
         .spawn()
         .map_err(|e| Error::Diarization(format!("Could not start the diarization worker: {e}")))?;
-    #[cfg(windows)]
-    crate::win_job::assign(&child);
-
-    let Some(stdout) = child.stdout.take() else {
-        kill_and_reap(&mut child);
-        return Err(Error::Diarization(
-            "The diarization worker has no stdout".into(),
-        ));
-    };
-    let Some(stderr) = child.stderr.take() else {
-        kill_and_reap(&mut child);
-        return Err(Error::Diarization(
-            "The diarization worker has no stderr".into(),
-        ));
-    };
-    let (tx, rx) = std::sync::mpsc::channel::<WorkerMessage>();
-    let stdout_reader = match spawn_stdout_reader(stdout, tx.clone()) {
-        Ok(reader) => reader,
-        Err(error) => {
-            kill_and_reap(&mut child);
-            return Err(Error::Diarization(format!(
-                "Could not read the diarization worker: {error}"
-            )));
-        }
-    };
-    let stderr_reader = match spawn_stderr_reader(stderr, tx.clone(), reporter.clone()) {
-        Ok(reader) => reader,
-        Err(error) => {
-            kill_and_reap(&mut child);
-            let _ = stdout_reader.join();
-            return Err(Error::Diarization(format!(
-                "Could not read the diarization log: {error}"
-            )));
-        }
-    };
-    drop(tx);
-
     let deadline = std::env::var("EASYSCRIBE_DIARIZE_TIMEOUT_SEC")
         .ok()
-        .and_then(|value| value.parse::<u64>().ok())
-        .filter(|seconds| *seconds > 0)
+        .and_then(|value| value.parse().ok())
+        .filter(|&seconds| seconds > 0)
         .map(|seconds| Instant::now() + Duration::from_secs(seconds));
 
-    let mut turns: Option<(Vec<Turn>, f64)> = None;
-    let status = loop {
-        if cancel.is_cancelled() {
-            stop_worker(&mut child, stdout_reader, stderr_reader);
-            return Err(Error::Cancelled);
+    let mut answer = None;
+    let end = child::wait(child, cancel, |line| {
+        match line {
+            Some(Line::Err(line)) => reporter.log(&line),
+            Some(Line::Out(line)) => match serde_json::from_str(&line) {
+                Ok(Message::Progress(fraction)) => reporter.progress(fraction.clamp(0.0, 1.0)),
+                Ok(Message::Turns { turns, took_sec }) => {
+                    // Do not wait for the exit: a crash or a hang while the
+                    // engine closes must not lose a finished result.
+                    answer = Some((turns, took_sec));
+                    return Err(Error::Cancelled);
+                }
+                Ok(Message::Error(message)) => return Err(Error::Diarization(message)),
+                Err(error) => {
+                    return Err(Error::Diarization(format!(
+                        "The diarization worker sent invalid JSON ({error}): {line}"
+                    )));
+                }
+            },
+            None => {}
         }
         if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            stop_worker(&mut child, stdout_reader, stderr_reader);
             return Err(Error::Diarization(
                 "The diarization worker took too long and was stopped.".into(),
             ));
         }
-        while let Ok(message) = rx.try_recv() {
-            match message {
-                WorkerMessage::Progress(fraction) => reporter.progress(fraction.clamp(0.0, 1.0)),
-                // Turns are complete as soon as they arrive. Do not wait for
-                // the child to exit: a teardown crash after the result must not
-                // discard a valid answer.
-                WorkerMessage::Turns { turns, took_sec } => {
-                    stop_worker(&mut child, stdout_reader, stderr_reader);
-                    return Ok((turns, took_sec));
-                }
-                WorkerMessage::Error(message) | WorkerMessage::Malformed(message) => {
-                    stop_worker(&mut child, stdout_reader, stderr_reader);
-                    return Err(Error::Diarization(message));
-                }
-                WorkerMessage::Log => {}
-            }
-        }
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-            Err(error) => {
-                stop_worker(&mut child, stdout_reader, stderr_reader);
-                return Err(Error::Diarization(format!(
-                    "Could not wait for the diarization worker: {error}"
-                )));
-            }
-        }
-    };
-
-    let _ = stdout_reader.join();
-    let _ = stderr_reader.join();
-    let mut error = None;
-    while let Ok(message) = rx.try_recv() {
-        match message {
-            WorkerMessage::Progress(fraction) => reporter.progress(fraction.clamp(0.0, 1.0)),
-            WorkerMessage::Turns {
-                turns: value,
-                took_sec,
-            } => turns = Some((value, took_sec)),
-            WorkerMessage::Error(message) | WorkerMessage::Malformed(message) => {
-                error = Some(message)
-            }
-            WorkerMessage::Log => {}
-        }
+        Ok(())
+    });
+    if let Some(answer) = answer {
+        return Ok(answer);
     }
-
-    if let Some(message) = error {
-        return Err(Error::Diarization(message));
-    }
-    if let Some(turns) = turns {
-        return Ok(turns);
-    }
-    let code = status.code().map_or_else(
+    let code = end?.code().map_or_else(
         || "terminated by a signal".to_owned(),
         |code| code.to_string(),
     );
@@ -334,134 +249,13 @@ pub fn diarize_in_child(
     )))
 }
 
-fn spawn_stdout_reader(
-    stdout: std::process::ChildStdout,
-    tx: std::sync::mpsc::Sender<WorkerMessage>,
-) -> std::io::Result<std::thread::JoinHandle<()>> {
-    std::thread::Builder::new()
-        .name("DiarizeStdout".into())
-        .spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            let mut line = Vec::new();
-            loop {
-                line.clear();
-                match reader.read_until(b'\n', &mut line) {
-                    Ok(0) => break,
-                    Ok(_) => {
-                        let text = String::from_utf8_lossy(&line)
-                            .trim_end_matches(&['\r', '\n'][..])
-                            .to_owned();
-                        if text.trim().is_empty() {
-                            continue;
-                        }
-                        let message = match serde_json::from_str::<Value>(&text) {
-                            Ok(value) => WorkerMessage::parse(value),
-                            Err(error) => WorkerMessage::Malformed(format!(
-                                "The diarization worker sent invalid JSON ({error}): {text}"
-                            )),
-                        };
-                        if tx.send(message).is_err() {
-                            break;
-                        }
-                    }
-                    Err(error) => {
-                        let _ = tx.send(WorkerMessage::Malformed(format!(
-                            "The diarization worker output could not be read: {error}"
-                        )));
-                        break;
-                    }
-                }
-            }
-        })
-}
-
-fn spawn_stderr_reader(
-    stderr: std::process::ChildStderr,
-    tx: std::sync::mpsc::Sender<WorkerMessage>,
-    reporter: Arc<dyn Reporter>,
-) -> std::io::Result<std::thread::JoinHandle<()>> {
-    std::thread::Builder::new()
-        .name("DiarizeStderr".into())
-        .spawn(move || {
-            let mut reader = BufReader::new(stderr);
-            let mut line = Vec::new();
-            loop {
-                line.clear();
-                match reader.read_until(b'\n', &mut line) {
-                    Ok(0) => break,
-                    Ok(_) => {
-                        let text = String::from_utf8_lossy(&line)
-                            .trim_end_matches(&['\r', '\n'][..])
-                            .to_owned();
-                        if !text.is_empty() {
-                            reporter.log(&text);
-                        }
-                        let _ = tx.send(WorkerMessage::Log);
-                    }
-                    Err(error) => {
-                        reporter.log(&format!("[Diarize] Could not read worker log: {error}"));
-                        let _ = tx.send(WorkerMessage::Malformed(format!(
-                            "The diarization worker log could not be read: {error}"
-                        )));
-                        break;
-                    }
-                }
-            }
-        })
-}
-
-/// Kill a child and give it a bounded time to exit: a driver stuck in the kernel
-/// can make `wait()` hang for ever.
-pub(crate) fn kill_and_reap(child: &mut std::process::Child) -> bool {
-    let _ = child.kill();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline {
-        match child.try_wait() {
-            Ok(Some(_)) | Err(_) => return true,
-            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-        }
-    }
-    false
-}
-
-fn stop_worker(
-    child: &mut std::process::Child,
-    stdout: std::thread::JoinHandle<()>,
-    stderr: std::thread::JoinHandle<()>,
-) {
-    if kill_and_reap(child) {
-        let _ = stdout.join();
-        let _ = stderr.join();
-    }
-}
-
-enum WorkerMessage {
+/// What the worker prints on stdout, one JSON value a line.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Message {
     Progress(f64),
     Turns { turns: Vec<Turn>, took_sec: f64 },
     Error(String),
-    Malformed(String),
-    Log,
-}
-
-impl WorkerMessage {
-    fn parse(value: Value) -> Self {
-        if let Some(progress) = value.get("progress").and_then(Value::as_f64) {
-            return Self::Progress(progress);
-        }
-        if let Some(turns) = value.get("turns") {
-            let took_sec = value.get("took_sec").and_then(Value::as_f64).unwrap_or(0.0);
-            return match serde_json::from_value::<Vec<Turn>>(turns.clone()) {
-                Ok(turns) => Self::Turns { turns, took_sec },
-                Err(error) => {
-                    Self::Malformed(format!("The diarization worker sent bad turns: {error}"))
-                }
-            };
-        }
-        if let Some(message) = value.get("error").and_then(Value::as_str) {
-            return Self::Error(message.to_owned());
-        }
-        Self::Malformed("The diarization worker sent an unknown message.".into())
-    }
 }
 
 /// The hidden worker entry point (`easyscribe.exe --worker diarize --wav …`).
@@ -470,9 +264,7 @@ pub fn run_diarize_worker(paths: &Paths, wav: &Path) -> i32 {
     struct JsonReporter;
     impl Reporter for JsonReporter {
         fn progress(&self, fraction: f64) {
-            write_worker_line(&serde_json::json!({
-                "progress": fraction.clamp(0.0, 1.0)
-            }));
+            write_worker_line(&Message::Progress(fraction));
         }
         fn log(&self, line: &str) {
             eprintln!("{line}");
@@ -489,24 +281,28 @@ pub fn run_diarize_worker(paths: &Paths, wav: &Path) -> i32 {
     );
     match result {
         Ok(turns) => {
-            write_worker_line(&serde_json::json!({
-                "turns": turns,
-                "took_sec": compute_seconds,
-            }));
+            write_worker_line(&Message::Turns {
+                turns,
+                took_sec: compute_seconds,
+            });
             0
         }
         Err(error) => {
-            write_worker_line(&serde_json::json!({ "error": error.to_string() }));
+            write_worker_line(&Message::Error(error.to_string()));
             1
         }
     }
 }
 
-fn write_worker_line(value: &Value) {
+fn write_worker_line(message: &Message) {
     let mut stdout = std::io::stdout().lock();
-    let _ = serde_json::to_writer(&mut stdout, value);
-    let _ = stdout.write_all(b"\n");
-    let _ = stdout.flush();
+    let written = serde_json::to_writer(&mut stdout, message)
+        .map_err(std::io::Error::from)
+        .and_then(|()| stdout.write_all(b"\n"))
+        .and_then(|()| stdout.flush());
+    if let Err(error) = written {
+        eprintln!("[Diarize] Could not send a result: {error}");
+    }
 }
 
 fn model_seconds(audio_sec: f64, speech_sec: Option<f64>) -> f64 {
