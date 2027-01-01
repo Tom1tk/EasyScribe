@@ -176,6 +176,7 @@ unsafe extern "C" fn progress_callback_wrapper(
 // marks its equivalent type Send + Sync, and the worker may move it between
 // threads.
 unsafe impl Send for LocalDiarizer {}
+// SAFETY: as for `Send` above.
 unsafe impl Sync for LocalDiarizer {}
 
 impl Drop for LocalDiarizer {
