@@ -10,6 +10,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::config::{VAD_CHUNK_SAMPLES as WINDOW, VAD_SAMPLE_RATE};
@@ -72,10 +73,13 @@ impl WorkDir {
     }
 }
 
+static WARMING_UP: AtomicBool = AtomicBool::new(false);
+
 /// Start the speech program once in the background. Its first start on a Mac
-/// compiles the graphics code, 22 to 26 s when measured. macOS keeps the
+/// compiles the graphics code, 22 to 37 s when measured. macOS keeps the
 /// result, and the next start takes 0.1 s.
 pub fn warm_up(paths: Paths) {
+    WARMING_UP.store(true, Ordering::Relaxed);
     std::thread::spawn(move || {
         let started = Instant::now();
         let result = WorkDir::new(&paths).and_then(|work| {
@@ -84,12 +88,26 @@ pub fn warm_up(paths: Paths) {
                 .status()
                 .map_err(could_not_start)
         });
+        WARMING_UP.store(false, Ordering::Relaxed);
         let seconds = started.elapsed().as_secs_f64();
         match result {
             Ok(status) => log::info!("Speech program warmed up in {seconds:.1}s ({status})"),
             Err(error) => log::warn!("Speech program warm-up failed: {error}"),
         }
     });
+}
+
+/// A second start during the warm-up would compile everything again.
+fn wait_for_warm_up(cancel: &CancelToken, reporter: &Arc<dyn Reporter>) -> Result<()> {
+    if WARMING_UP.load(Ordering::Relaxed) {
+        reporter.log("[Transcribe] Preparing the graphics card. Only the first time takes long…");
+    }
+    let started = Instant::now();
+    while WARMING_UP.load(Ordering::Relaxed) && started.elapsed() < GRAPHICS_STALL {
+        cancel.check()?;
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
 }
 
 pub fn transcribe_file(
@@ -128,6 +146,7 @@ pub fn transcribe_file(
     }
     let work = WorkDir::new(paths)?;
     write_pieces(audio_path, &pieces, &work.0.join("in"), cancel)?;
+    wait_for_warm_up(cancel, reporter)?;
     let device = choose_device(paths, &work.0, cancel, reporter)?;
     reporter.log(&format!("[Transcribe] {ENGINE_LABEL} on {device}"));
     if device != Device::Processor {
@@ -514,6 +533,26 @@ mod tests {
     use super::*;
 
     const S: usize = RATE;
+
+    #[test]
+    fn a_job_waits_for_the_warm_up_and_stop_still_works() {
+        let reporter: Arc<dyn Reporter> = Arc::new(crate::report::SilentReporter);
+        WARMING_UP.store(true, Ordering::Relaxed);
+        let stopped = CancelToken::default();
+        stopped.cancel();
+        assert!(matches!(
+            wait_for_warm_up(&stopped, &reporter),
+            Err(Error::Cancelled)
+        ));
+        let warm_up = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(250));
+            WARMING_UP.store(false, Ordering::Relaxed);
+        });
+        let started = Instant::now();
+        wait_for_warm_up(&CancelToken::default(), &reporter).unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(200));
+        warm_up.join().unwrap();
+    }
 
     #[test]
     fn pieces_keep_short_pauses_skip_long_ones_and_stay_under_the_limit() {
