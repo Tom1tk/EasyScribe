@@ -270,4 +270,43 @@ mod tests {
         let value: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(value["other"], 7);
     }
+
+    /// The file version 4 wrote must keep working.
+    #[test]
+    fn reads_a_version_4_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let chosen = dir.path().join("Chosen");
+        std::fs::create_dir(&chosen).unwrap();
+        let text = serde_json::json!({
+            "agent_access_enabled": true,
+            "recordings_dir": chosen,
+            "speaker_speed_factor": 0.871,
+        });
+        std::fs::write(&path, text.to_string()).unwrap();
+        let s = Settings::load(&path);
+        assert!(s.load_agent_access());
+        assert_eq!(s.load_recordings_dir(), Some(chosen));
+        assert_eq!(s.load_speaker_speed(), Some(0.871));
+        assert_eq!(s.load_speech_device(), SpeechDevice::Auto);
+    }
+
+    #[test]
+    fn a_broken_file_is_kept_beside_the_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        for broken in [&b"{not json"[..], b"[1]", b"\xff\xfe"] {
+            std::fs::write(&path, broken).unwrap();
+            let mut s = Settings::load(&path);
+            s.save_agent_access(true).unwrap();
+            assert!(Settings::load(&path).load_agent_access());
+            let backup = std::fs::read_dir(dir.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .find(|p| p.to_string_lossy().contains(".broken-"))
+                .unwrap();
+            assert_eq!(std::fs::read(&backup).unwrap(), broken);
+            std::fs::remove_file(backup).unwrap();
+        }
+    }
 }
