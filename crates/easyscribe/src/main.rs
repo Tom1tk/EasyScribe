@@ -129,14 +129,6 @@ fn main() {
             payload::last_prepare_seconds()
         );
         app::recover_before_ui(&paths);
-        if let Some(message) = app::startup_error(&paths) {
-            dialogs::error("EasyScribe cannot start", &message);
-            std::process::exit(1);
-        }
-        if let Some(problem) = platform::processor_problem() {
-            dialogs::error("EasyScribe cannot start", &problem);
-            std::process::exit(1);
-        }
     }
 
     if std::env::args().any(|arg| arg == "--selftest") {

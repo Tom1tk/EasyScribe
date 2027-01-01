@@ -1,7 +1,5 @@
 //! What runs before the window: logging, clean-up and crash recovery.
 
-use std::collections::HashSet;
-
 use easyscribe_core::{ffmpeg, logger, recovery};
 
 use super::*;
@@ -17,55 +15,54 @@ pub fn startup(paths: &Paths) {
     }
 }
 
-/// Ask for crash recovery once per orphan, before the main window.
+/// Before the window is used: offer to recover each unfinished recording, then stop
+/// with a dialog if the program files or the processor cannot run the app.
 pub fn recover_before_ui(paths: &Paths) {
-    let mut dirs = vec![paths.recordings_work_dir.clone()];
-    dirs.extend(crate::legacy::recordings_dirs(paths));
-    let mut seen = HashSet::new();
-    for dir in dirs {
-        if !seen.insert(dir.clone()) {
-            continue;
-        }
+    for dir in crate::legacy::recordings_dirs(paths) {
         for orphan in recovery::scan_for_orphans(&dir) {
-            let duration = orphan.duration_seconds();
-            let name = orphan
-                .pcm_path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("recording");
-            let text = format!(
-                "An unfinished recording was found:\n\n  File: {name}\n  Duration: {}m {}s\n\nRecover it as a .wav file now?\n(Choosing No keeps the raw recording for next time.)",
-                (duration as u64) / 60,
-                (duration as u64) % 60
-            );
-            if !dialogs::confirm("Unfinished Recording Found", &text) {
-                continue;
-            }
-            let dest = Settings::load(paths.settings_file.clone())
-                .load_recordings_dir()
-                .unwrap_or_else(|| paths.default_recordings_dir.clone());
-            match recovery::handle_orphan(
-                &orphan.pcm_path,
-                &orphan.json_path,
-                &orphan.metadata,
-                true,
-                Some(&dest),
-            ) {
-                Ok(Some(wav)) => {
-                    dialogs::info(
-                        "Recovery Complete",
-                        &format!("Saved to:\n{}", wav.display()),
-                    );
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    dialogs::error(
-                        "Recovery Failed",
-                        &format!("Could not recover {name}:\n{error}"),
-                    );
-                }
-            }
+            offer_recovery(paths, &orphan);
         }
+    }
+    if let Some(message) = startup_error(paths).or_else(crate::platform::processor_problem) {
+        dialogs::error("EasyScribe cannot start", &message);
+        std::process::exit(1);
+    }
+}
+
+fn offer_recovery(paths: &Paths, orphan: &recovery::Orphan) {
+    let seconds = orphan.duration_seconds() as u64;
+    let name = orphan
+        .pcm_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("recording");
+    let text = format!(
+        "An unfinished recording was found:\n\n  File: {name}\n  Duration: {}m {}s\n\nRecover it as a .wav file now?\n(Choosing No keeps the raw recording for next time.)",
+        seconds / 60,
+        seconds % 60
+    );
+    if !dialogs::confirm("Unfinished Recording Found", &text) {
+        return;
+    }
+    let dest = Settings::load(paths.settings_file.clone())
+        .load_recordings_dir()
+        .unwrap_or_else(|| paths.default_recordings_dir.clone());
+    match recovery::handle_orphan(
+        &orphan.pcm_path,
+        &orphan.json_path,
+        &orphan.metadata,
+        true,
+        Some(&dest),
+    ) {
+        Ok(Some(wav)) => dialogs::info(
+            "Recovery Complete",
+            &format!("Saved to:\n{}", wav.display()),
+        ),
+        Ok(None) => {}
+        Err(error) => dialogs::error(
+            "Recovery Failed",
+            &format!("Could not recover {name}:\n{error}"),
+        ),
     }
 }
 
