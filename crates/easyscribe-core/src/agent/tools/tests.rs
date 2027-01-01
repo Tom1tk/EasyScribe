@@ -35,7 +35,7 @@ fn setup(access: bool) -> Setup {
     }
 }
 
-fn run(setup: &Setup, name: &str, args: Value) -> ToolResult {
+fn run(setup: &Setup, name: &str, args: &Value) -> ToolResult {
     let args = args.as_object().cloned().unwrap_or_default();
     call(&setup.context, name, &args, &mut |_, _| {}).expect("a known tool")
 }
@@ -75,11 +75,11 @@ fn every_tool_is_listed_with_an_object_schema() {
 #[test]
 fn access_off_blocks_everything_but_get_status() {
     let setup = setup(false);
-    let status = run(&setup, "get_status", json!({})).unwrap();
+    let status = run(&setup, "get_status", &json!({})).unwrap();
     assert_eq!(status["agent_access"], false);
     assert_eq!(status["message"], ACCESS_OFF);
     for name in ["transcribe_file", "list_jobs", "get_settings", "read_log"] {
-        assert_eq!(error(run(&setup, name, json!({}))), ACCESS_OFF, "{name}");
+        assert_eq!(error(run(&setup, name, &json!({}))), ACCESS_OFF, "{name}");
     }
     assert!(call(&setup.context, "format_disk", &Map::new(), &mut |_, _| {}).is_none());
 }
@@ -93,7 +93,7 @@ fn transcribes_a_file_next_to_the_source() {
     let job = run(
         &setup,
         "transcribe_file",
-        json!({"path": input.display().to_string(), "timestamps": true}),
+        &json!({"path": input.display().to_string(), "timestamps": true}),
     )
     .unwrap();
     assert_eq!(job["state"], "queued");
@@ -104,7 +104,7 @@ fn transcribes_a_file_next_to_the_source() {
     let done = run(
         &setup,
         "get_job",
-        json!({"job_id": job["job_id"], "wait_seconds": 10}),
+        &json!({"job_id": job["job_id"], "wait_seconds": 10}),
     )
     .unwrap();
     assert_eq!(done["state"], "done");
@@ -113,7 +113,7 @@ fn transcribes_a_file_next_to_the_source() {
         std::fs::read_to_string(setup.root.join("talk.txt")).unwrap(),
         "older"
     );
-    let jobs = run(&setup, "list_jobs", json!({})).unwrap();
+    let jobs = run(&setup, "list_jobs", &json!({})).unwrap();
     assert_eq!(jobs["jobs"].as_array().unwrap().len(), 1);
     assert!(jobs["jobs"][0].get("log").is_none());
 }
@@ -123,15 +123,15 @@ fn transcribe_file_checks_its_input() {
     let setup = setup(true);
     let text = setup.root.join("notes.txt");
     std::fs::write(&text, "x").unwrap();
-    assert!(error(run(&setup, "transcribe_file", json!({}))).contains("required"));
+    assert!(error(run(&setup, "transcribe_file", &json!({}))).contains("required"));
     assert!(
-        error(run(&setup, "transcribe_file", json!({"path": "talk.wav"}))).contains("absolute")
+        error(run(&setup, "transcribe_file", &json!({"path": "talk.wav"}))).contains("absolute")
     );
     let missing = setup.root.join("gone.wav").display().to_string();
-    assert!(error(run(&setup, "transcribe_file", json!({"path": missing}))).contains("No file"));
+    assert!(error(run(&setup, "transcribe_file", &json!({"path": missing}))).contains("No file"));
     let text = text.display().to_string();
     assert!(
-        error(run(&setup, "transcribe_file", json!({"path": text}))).contains("Supported types")
+        error(run(&setup, "transcribe_file", &json!({"path": text}))).contains("Supported types")
     );
     let input = setup.root.join("a.mp3");
     std::fs::write(&input, b"x").unwrap();
@@ -141,7 +141,7 @@ fn transcribe_file_checks_its_input() {
         error(run(
             &setup,
             "transcribe_file",
-            json!({"path": input, "output_folder": no_folder})
+            &json!({"path": input, "output_folder": no_folder})
         ))
         .contains("does not exist")
     );
@@ -149,7 +149,7 @@ fn transcribe_file_checks_its_input() {
         error(run(
             &setup,
             "transcribe_file",
-            json!({"path": input, "timestamps": "yes"})
+            &json!({"path": input, "timestamps": "yes"})
         ))
         .contains("true or false")
     );
@@ -157,7 +157,7 @@ fn transcribe_file_checks_its_input() {
         error(run(
             &setup,
             "transcribe_file",
-            json!({"path": input, "find_speakers": true})
+            &json!({"path": input, "find_speakers": true})
         ))
         .contains("speaker models")
     );
@@ -165,11 +165,11 @@ fn transcribe_file_checks_its_input() {
         error(run(
             &setup,
             "get_job",
-            json!({"job_id": "job-1", "wait_seconds": 99})
+            &json!({"job_id": "job-1", "wait_seconds": 99})
         ))
         .contains("0 to 50")
     );
-    assert!(error(run(&setup, "get_job", json!({"job_id": "job-7"}))).contains("no job"));
+    assert!(error(run(&setup, "get_job", &json!({"job_id": "job-7"}))).contains("no job"));
 }
 
 #[test]
@@ -179,19 +179,19 @@ fn only_the_recordings_folder_can_be_changed() {
         error(run(
             &setup,
             "update_settings",
-            json!({"agent_access": false})
+            &json!({"agent_access": false})
         )),
         ACCESS_IS_USERS
     );
     assert!(
-        error(run(&setup, "update_settings", json!({"gpu_device": 1}))).contains("not a setting")
+        error(run(&setup, "update_settings", &json!({"gpu_device": 1}))).contains("not a setting")
     );
     let folder = setup.root.join("recs");
     std::fs::create_dir(&folder).unwrap();
     let view = run(
         &setup,
         "update_settings",
-        json!({"recordings_folder": folder.display().to_string()}),
+        &json!({"recordings_folder": folder.display().to_string()}),
     )
     .unwrap();
     assert_eq!(view["recordings_folder"], folder.display().to_string());
@@ -199,7 +199,7 @@ fn only_the_recordings_folder_can_be_changed() {
     let view = run(
         &setup,
         "update_settings",
-        json!({"recordings_folder": null}),
+        &json!({"recordings_folder": null}),
     )
     .unwrap();
     assert_eq!(
@@ -222,7 +222,7 @@ fn lists_recordings_with_their_transcripts() {
     ] {
         std::fs::write(folder.join(name), "x").unwrap();
     }
-    let list = run(&setup, "list_recordings", json!({})).unwrap();
+    let list = run(&setup, "list_recordings", &json!({})).unwrap();
     assert_eq!(list["total"], 1);
     let first = &list["recordings"][0];
     assert_eq!(first["name"], "Recording 1.wav");
@@ -249,11 +249,11 @@ fn read_log_only_reads_easyscribe_logs() {
     )
     .unwrap();
     std::fs::write(logs.join("other.log"), "secret").unwrap();
-    let log = run(&setup, "read_log", json!({"tail_lines": 2})).unwrap();
+    let log = run(&setup, "read_log", &json!({"tail_lines": 2})).unwrap();
     assert_eq!(log["files"], json!(["EasyScribe_20260101_000000.log"]));
     assert_eq!(log["lines"], json!(["line 4", "line 5"]));
     for name in ["other.log", "../settings.json", "EasyScribe_..\\..\\x.log"] {
-        assert!(error(run(&setup, "read_log", json!({"file": name}))).contains("no log"));
+        assert!(error(run(&setup, "read_log", &json!({"file": name}))).contains("no log"));
     }
 }
 

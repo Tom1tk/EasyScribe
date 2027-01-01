@@ -99,7 +99,7 @@ pub fn rename_all(
         .iter()
         .find(|(old, new)| new != old && new.exists() && !same_file_name(old, new))
     {
-        return Err(RenameError::Exists(file_name(taken).to_owned()));
+        return Err(RenameError::Exists(file_name(taken).into_owned()));
     }
 
     for (done, (old, new)) in plan.iter().enumerate() {

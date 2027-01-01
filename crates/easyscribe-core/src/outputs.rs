@@ -1,7 +1,6 @@
 //! Presentation helpers and output naming rules shared by the UI and tests.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::config::SUPPORTED_EXTENSIONS;
@@ -100,8 +99,9 @@ pub fn supported_extensions_display() -> String {
 }
 
 /// The last part of a path, for progress lines; "?" when it has none.
-pub fn file_name(path: &Path) -> &str {
-    path.file_name().and_then(|n| n.to_str()).unwrap_or("?")
+pub fn file_name(path: &Path) -> Cow<'_, str> {
+    path.file_name()
+        .map_or("?".into(), |name| name.to_string_lossy())
 }
 
 fn stem(path: &Path) -> Cow<'_, str> {
@@ -132,23 +132,16 @@ pub fn speakers_output(transcript: &Path) -> PathBuf {
     transcript.with_file_name(format!("{} (speakers).txt", stem(transcript)))
 }
 
-/// Avoid overwriting another transcript from the same batch. Uses the same
-/// ` (2)`, ` (3)` suffix style as the recording outputs.
-pub fn unique_output_path(path: PathBuf, planned: &HashSet<PathBuf>) -> PathBuf {
-    if !planned.contains(&path) {
+/// `path`, or `name (2).txt`, `name (3).txt`, … — the first that is not
+/// `taken`.
+pub fn unique_output_path(path: PathBuf, taken: impl Fn(&Path) -> bool) -> PathBuf {
+    if !taken(&path) {
         return path;
     }
-    let stem = path
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or("transcript");
-    let ext = path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .unwrap_or("txt");
+    let extension = path.extension().unwrap_or_default().to_string_lossy();
     (2..10_000)
-        .map(|number| path.with_file_name(format!("{stem} ({number}).{ext}")))
-        .find(|candidate| !planned.contains(candidate))
+        .map(|number| path.with_file_name(format!("{} ({number}).{extension}", stem(&path))))
+        .find(|candidate| !taken(candidate))
         .unwrap_or(path)
 }
 

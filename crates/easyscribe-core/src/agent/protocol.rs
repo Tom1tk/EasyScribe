@@ -72,11 +72,11 @@ impl Server {
     fn handle_line<'scope>(&'scope self, calls: &'scope Scope<'scope, '_>, line: &str) {
         let Ok(message) = serde_json::from_str::<Value>(line) else {
             log::warn!("Agent sent a message that is not JSON");
-            return self.error(Value::Null, PARSE_ERROR, "Parse error");
+            return self.error(&Value::Null, PARSE_ERROR, "Parse error");
         };
         let Some(object) = message.as_object() else {
             return self.error(
-                Value::Null,
+                &Value::Null,
                 INVALID_REQUEST,
                 "Expected one JSON-RPC object per line",
             );
@@ -85,7 +85,7 @@ impl Server {
         let Some(method) = object.get("method").and_then(Value::as_str) else {
             if object.contains_key("method") {
                 self.error(
-                    id.unwrap_or(Value::Null),
+                    &id.unwrap_or(Value::Null),
                     INVALID_REQUEST,
                     "Invalid request",
                 );
@@ -98,11 +98,15 @@ impl Server {
             return self.notification(method, &params);
         };
         match method {
-            "initialize" => self.initialize(id, &params),
-            "ping" => self.result(id, json!({})),
-            "tools/list" => self.result(id, json!({"tools": tools::definitions()})),
-            "tools/call" => self.tools_call(calls, id, &params),
-            _ => self.error(id, METHOD_NOT_FOUND, &format!("Method not found: {method}")),
+            "initialize" => self.initialize(&id, &params),
+            "ping" => self.result(&id, &json!({})),
+            "tools/list" => self.result(&id, &json!({"tools": tools::definitions()})),
+            "tools/call" => self.tools_call(calls, &id, &params),
+            _ => self.error(
+                &id,
+                METHOD_NOT_FOUND,
+                &format!("Method not found: {method}"),
+            ),
         }
     }
 
@@ -118,7 +122,7 @@ impl Server {
         }
     }
 
-    fn initialize(&self, id: Value, params: &Value) {
+    fn initialize(&self, id: &Value, params: &Value) {
         let asked = params["protocolVersion"].as_str().unwrap_or_default();
         let version = SUPPORTED_VERSIONS
             .into_iter()
@@ -132,7 +136,7 @@ impl Server {
         log::info!("Agent handshake from {client} (protocol {version})");
         self.result(
             id,
-            json!({
+            &json!({
                 "protocolVersion": version,
                 "capabilities": {"tools": {"listChanged": false}},
                 "serverInfo": {
@@ -148,7 +152,7 @@ impl Server {
     fn tools_call<'scope>(
         &'scope self,
         calls: &'scope Scope<'scope, '_>,
-        id: Value,
+        id: &Value,
         params: &Value,
     ) {
         let Some(name) = params["name"].as_str().map(str::to_string) else {
@@ -173,15 +177,15 @@ impl Server {
             .spawn_scoped(calls, move || {
                 // A panic in one call must not make the scope panic, which
                 // would change how the server ends.
-                let call = AssertUnwindSafe(|| self.run_tool(reply_id, &name, &args, token));
+                let call = AssertUnwindSafe(|| self.run_tool(&reply_id, &name, &args, token));
                 drop(catch_unwind(call));
             });
         if let Err(error) = spawned {
-            self.result(id, error_result(&format!("EasyScribe is busy: {error}")));
+            self.result(id, &error_result(&format!("EasyScribe is busy: {error}")));
         }
     }
 
-    fn run_tool(&self, id: Value, name: &str, args: &Map<String, Value>, token: Option<Value>) {
+    fn run_tool(&self, id: &Value, name: &str, args: &Map<String, Value>, token: Option<Value>) {
         log::info!("Agent called {name}");
         let mut progress = self.progress_sender(token);
         let outcome = tools::call(&self.context, name, args, &mut progress);
@@ -195,11 +199,11 @@ impl Server {
                 if *lock(&self.version) >= STRUCTURED_SINCE {
                     add(&mut result, "structuredContent", value);
                 }
-                self.result(id, result);
+                self.result(id, &result);
             }
             Some(Err(message)) => {
                 log::info!("Agent call {name} returned an error");
-                self.result(id, error_result(&message));
+                self.result(id, &error_result(&message));
             }
             None => self.error(id, INVALID_PARAMS, &format!("Unknown tool: {name}")),
         }
@@ -229,11 +233,11 @@ impl Server {
         }
     }
 
-    fn result(&self, id: Value, result: Value) {
+    fn result(&self, id: &Value, result: &Value) {
         self.send(&json!({"jsonrpc": "2.0", "id": id, "result": result}));
     }
 
-    fn error(&self, id: Value, code: i64, message: &str) {
+    fn error(&self, id: &Value, code: i64, message: &str) {
         self.send(&json!({
             "jsonrpc": "2.0",
             "id": id,

@@ -151,7 +151,7 @@ pub fn spawn_batch(
                 } else {
                     outputs::transcript_output(input, request.output_folder.as_deref())
                 };
-                let output = outputs::unique_output_path(output, &planned);
+                let output = outputs::unique_output_path(output, |path| planned.contains(path));
                 planned.insert(output.clone());
                 let transcribe = transcriber::TranscribeRequest {
                     audio_path: &temp,

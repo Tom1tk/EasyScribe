@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 
 use super::{add, lock};
 use crate::model::Status;
+use crate::outputs::{file_name, unique_output_path};
 use crate::report::{CancelToken, Reporter};
 use crate::{Error, Result};
 
@@ -479,23 +480,10 @@ impl Reporter for JobReporter {
     }
 }
 
-/// `path`, or `name (2).txt`, `name (3).txt`, … — the first that is neither
-/// planned by another job nor already on disk. Agents never overwrite a file.
+/// The first free name for `path`: neither planned by another job nor already
+/// on disk. Agents never overwrite a file.
 pub fn free_output_path(path: PathBuf, planned: &HashSet<PathBuf>) -> PathBuf {
-    let mut taken = planned.clone();
-    loop {
-        let candidate = crate::outputs::unique_output_path(path.clone(), &taken);
-        if !candidate.exists() || taken.contains(&candidate) {
-            return candidate;
-        }
-        taken.insert(candidate);
-    }
-}
-
-fn file_name(path: &Path) -> String {
-    path.file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "?".into())
+    unique_output_path(path, |path| planned.contains(path) || path.exists())
 }
 
 #[cfg(test)]

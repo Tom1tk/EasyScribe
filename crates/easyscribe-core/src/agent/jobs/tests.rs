@@ -72,7 +72,7 @@ fn free_output_path_skips_existing_and_planned_files() {
     std::fs::write(&base, "mine").unwrap();
     let planned: HashSet<PathBuf> = [dir.path().join("talk (2).txt")].into();
     assert_eq!(
-        free_output_path(base.clone(), &planned),
+        free_output_path(base, &planned),
         dir.path().join("talk (3).txt")
     );
 }
